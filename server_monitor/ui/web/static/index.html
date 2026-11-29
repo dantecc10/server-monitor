@@ -26,7 +26,7 @@
 </style>
 </head>
 <body>
-<header><h1>Server Monitor</h1><span style="color:#9ca3af">Web Dashboard</span></header>
+<header><h1>Server Monitor</h1><span style="color:#9ca3af">Web Dashboard</span><span id="conn" style="margin-left:auto">● Online</span></header>
 <div class="container">
   <div class="row">
     <input id="name" placeholder="Name">
@@ -50,6 +50,8 @@ function connect() {
   ws.onclose = () => setTimeout(connect, 2000);
 }
 function render(data) {
+  const conn = document.getElementById('conn');
+  if (conn) { conn.textContent = data.online ? '● Online' : '● Offline'; conn.style.color = data.online ? '#22c55e' : '#ef4444'; }
   const servers = data.servers || [];
   const metrics = data.metrics || {};
   const checks = data.checks || {};

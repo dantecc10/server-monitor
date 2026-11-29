@@ -12,6 +12,7 @@ class StateStore:
     def __init__(self):
         self._lock = asyncio.Lock()
         self.servers: dict[str, dict[str, Any]] = {}   # server_id -> info
+        self.online: bool = True
         self.latest_metrics: dict[str, MetricSample] = {}
         self.metrics_history: dict[str, list[MetricSample]] = {}
         self.latest_port_checks: dict[str, dict[str, PortCheck]] = {}  # server_id -> {port_id: check}

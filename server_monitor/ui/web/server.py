@@ -34,6 +34,10 @@ def create_app(db, state, ssh, sched):
         servers = await db.list_servers()
         return [s.to_dict() for s in servers]
 
+    @app.get("/api/status")
+    async def status():
+        return {"online": getattr(state, "online", True)}
+
     @app.post("/api/servers")
     async def add_server(payload: dict):
         data = {k: v for k, v in payload.items() if k in Server.__dataclass_fields__}
@@ -208,7 +212,7 @@ def create_app(db, state, ssh, sched):
         try:
             while True:
                 servers = await db.list_servers()
-                payload = {"servers": [s.to_dict() for s in servers]}
+                payload = {"servers": [s.to_dict() for s in servers], "online": getattr(state, "online", True)}
                 # include metrics for selected? send all latest
                 metrics = {}
                 for s in servers:

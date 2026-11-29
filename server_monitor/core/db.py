@@ -116,6 +116,14 @@ CREATE TABLE IF NOT EXISTS maintenance_windows (
 
 CREATE INDEX IF NOT EXISTS idx_maint_server ON maintenance_windows(server_id, start, end);
 
+CREATE TABLE IF NOT EXISTS offline_queue (
+    id TEXT PRIMARY KEY,
+    op TEXT NOT NULL,
+    payload TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    synced INTEGER NOT NULL DEFAULT 0
+);
+
 CREATE TABLE IF NOT EXISTS server_templates (
     id TEXT PRIMARY KEY,
     name TEXT NOT NULL,
@@ -276,6 +284,25 @@ class Database:
         await self.conn.execute("DELETE FROM server_templates WHERE id=?", (tid,))
         await self.conn.commit()
 
+    # ---------- offline queue ----------
+    async def enqueue(self, op: str, payload: dict) -> None:
+        import json, uuid
+        await self.conn.execute(
+            "INSERT INTO offline_queue (id,op,payload,created_at,synced) VALUES (?,?,?,?,0)",
+            (uuid.uuid4().hex[:12], op, json.dumps(payload), __import__("datetime").datetime.utcnow().isoformat()),
+        )
+        await self.conn.commit()
+
+    async def pending_ops(self) -> list[dict]:
+        import json
+        cur = await self.conn.execute("SELECT * FROM offline_queue WHERE synced=0 ORDER BY created_at")
+        rows = await cur.fetchall()
+        return [{"id": r["id"], "op": r["op"], "payload": json.loads(r["payload"]), "created_at": r["created_at"]} for r in rows]
+
+    async def mark_synced(self, qid: str) -> None:
+        await self.conn.execute("UPDATE offline_queue SET synced=1 WHERE id=?", (qid,))
+        await self.conn.commit()
+
     # ---------- port groups ----------
     async def upsert_port_group(self, g: PortGroup) -> None:
         await self.conn.execute(
@@ -431,17 +458,6 @@ class Database:
         )
 
     async def recent_port_checks(self, port_id: str, limit: int = 50) -> list[PortCheck]:
-
-    async def port_availability(self, port_id: str, hours: int = 24) -> float:
-        from datetime import datetime, timedelta
-        cutoff = (datetime.utcnow() - timedelta(hours=hours)).isoformat()
-        cur = await self.conn.execute(
-            "SELECT status FROM port_checks WHERE port_id=? AND ts >= ?", (port_id, cutoff))
-        rows = await cur.fetchall()
-        if not rows:
-            return 100.0
-        up = sum(1 for r in rows if r["status"] == "up")
-        return up / len(rows) * 100.0
         cur = await self.conn.execute(
             "SELECT * FROM port_checks WHERE port_id=? ORDER BY ts DESC LIMIT ?", (port_id, limit))
         rows = await cur.fetchall()
@@ -453,6 +469,17 @@ class Database:
         ) for r in rows]
         out.reverse()
         return out
+
+    async def port_availability(self, port_id: str, hours: int = 24) -> float:
+        from datetime import datetime, timedelta
+        cutoff = (datetime.utcnow() - timedelta(hours=hours)).isoformat()
+        cur = await self.conn.execute(
+            "SELECT status FROM port_checks WHERE port_id=? AND ts >= ?", (port_id, cutoff))
+        rows = await cur.fetchall()
+        if not rows:
+            return 100.0
+        up = sum(1 for r in rows if r["status"] == "up")
+        return up / len(rows) * 100.0
 
     # ---------- alerts ----------
     async def add_alert(self, a: Alert) -> None:

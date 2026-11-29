@@ -143,6 +143,10 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         self.search_entry.connect("search-changed", lambda *_: self.refresh())
         hb.pack_end(self.search_entry)
 
+        self.conn_label = Gtk.Label(label="● Online")
+        self.conn_label.get_style_context().add_class("status-online")
+        hb.pack_end(self.conn_label)
+
         web_btn = Gtk.Button(label="Web")
         web_btn.connect("clicked", self.on_start_web)
         hb.pack_end(web_btn)
@@ -442,6 +446,13 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             if isinstance(res, Exception) or res is None:
                 return
             servers = res
+            if _STATE is not None:
+                online = getattr(_STATE, "online", True)
+                self.conn_label.set_text("● Online" if online else "● Offline")
+                ctx = self.conn_label.get_style_context()
+                for c in ("status-online", "status-offline"):
+                    ctx.remove_class(c)
+                ctx.add_class("status-online" if online else "status-offline")
             query = self.search_entry.get_text().strip().lower() if hasattr(self, "search_entry") else ""
             # rebuild sidebar
             for row in list(self.server_list.get_children()):

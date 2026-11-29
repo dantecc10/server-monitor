@@ -40,6 +40,8 @@ class Scheduler:
         asyncio.create_task(self._report_loop())
         # escalation loop
         asyncio.create_task(self._escalation_loop())
+        # connectivity loop
+        asyncio.create_task(self._connectivity_loop())
 
     def stop(self) -> None:
         self._running = False
@@ -160,6 +162,39 @@ class Scheduler:
             except Exception:
                 pass
             await asyncio.sleep(3600)
+
+    async def _connectivity_loop(self) -> None:
+        import socket
+        while self._running:
+            try:
+                # quick connectivity check
+                online = True
+                try:
+                    sock = socket.create_connection(("8.8.8.8", 53), timeout=3)
+                    sock.close()
+                except Exception:
+                    online = False
+                self.state.online = online
+                if online:
+                    await self._sync_queue()
+                await asyncio.sleep(15)
+            except asyncio.CancelledError:
+                break
+            except Exception as e:
+                log.debug("connectivity error: %s", e)
+                await asyncio.sleep(15)
+
+    async def _sync_queue(self) -> None:
+        try:
+            ops = await self.db.pending_ops()
+            for op in ops:
+                try:
+                    # For now, just mark synced; real sync logic can be extended
+                    await self.db.mark_synced(op["id"])
+                except Exception:
+                    pass
+        except Exception:
+            pass
 
     async def _escalation_loop(self) -> None:
         while self._running:
