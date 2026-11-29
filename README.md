@@ -2,6 +2,25 @@
 
 Real-time multi-server monitoring panel in Python with GTK GUI, web dashboard, and Textual TUI.
 
+Tribute to free software and its communities.
+
+## License
+
+This project is licensed under the **GNU General Public License v3.0** (GPL-3.0). See [LICENSE](LICENSE).
+
+## Features
+
+- Multi-server SSH monitoring (CPU, RAM, disk, load, processes, uptime, inventory).
+- Port groups and projects per server; default system ports.
+- TCP/HTTP/HTTPS port checks with latency and SLO availability tracking.
+- Alerts with desktop notifications, sound, webhooks, and escalation.
+- Anomaly detection (z-score) and capacity prediction.
+- Maintenance windows, templates, multi-tenant/client grouping.
+- CSV/JSON export and scheduled reports (webhook/email).
+- GTK GUI, web dashboard (FastAPI/WebSocket), Textual TUI.
+- Kiosk mode, command bar (Ctrl+K), filters, themes (dark/light/high-contrast).
+- Docker support and AppImage packaging (GitHub Actions).
+
 ## Install
 
 ```bash
@@ -13,24 +32,33 @@ pip install -r requirements.txt
 ## Run
 
 ```bash
-# GTK GUI (default)
-python -m server_monitor --gui
-
-# Web dashboard
-python -m server_monitor --web
-
-# TUI
-python -m server_monitor --tui
-
-# Headless
-python -m server_monitor --headless
+python -m server_monitor --gui          # GTK GUI
+python -m server_monitor --web          # Web dashboard (http://0.0.0.0:8765)
+python -m server_monitor --tui          # TUI
+python -m server_monitor --headless     # Scheduler only
+python -m server_monitor --gui --kiosk  # Kiosk mode
 ```
 
-## Features
+## Configuration
 
-- Multi-server SSH monitoring (CPU, RAM, disk, load, processes, uptime).
-- Port groups and projects per server; default system ports.
-- TCP/HTTP/HTTPS port checks with latency.
-- Alerts with desktop notifications and sound.
-- SQLite persistence, CSV/JSON export.
-- Docker support (Dockerfile/docker-compose).
+- Config dir: `~/.config/server-monitor/` (or `$SERVER_MONITOR_CONFIG`)
+- Data dir: `~/.local/share/server-monitor/` (or `$SERVER_MONITOR_DATA`)
+- Environment: `SERVER_MONITOR_KEY` (passphrase for secret encryption)
+
+## Development
+
+```bash
+python -m compileall server_monitor
+```
+
+## Contributing
+
+See [CONTRIBUTING.md](CONTRIBUTING.md). This project follows the [Code of Conduct](CODE_OF_CONDUCT.md).
+
+## Changelog
+
+See [CHANGELOG.md](CHANGELOG.md).
+
+## Roadmap
+
+See `~/.opencode/plan/server-monitor.md` (local) for the full roadmap, including native COSMIC DE and GNOME editions as a tribute to free software.
