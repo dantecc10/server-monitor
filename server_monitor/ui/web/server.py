@@ -1,0 +1,235 @@
+"""FastAPI web dashboard + REST/WebSocket API."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from pathlib import Path
+
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.staticfiles import StaticFiles
+import uvicorn
+
+from ...config import DEFAULT_SYSTEM_PORTS
+from ...core.models import Server, PortGroup, Port, AuthType, MaintenanceWindow, ServerTemplate
+
+
+def create_app(db, state, ssh, sched):
+    app = FastAPI(title="Server Monitor")
+    static_dir = Path(__file__).parent / "static"
+    static_dir.mkdir(parents=True, exist_ok=True)
+    if static_dir.exists():
+        app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
+
+    @app.get("/", response_class=HTMLResponse)
+    async def index():
+        index_file = static_dir / "index.html"
+        if index_file.exists():
+            return index_file.read_text()
+        return "<h1>Server Monitor</h1><p>static/index.html missing</p>"
+
+    @app.get("/api/servers")
+    async def list_servers():
+        servers = await db.list_servers()
+        return [s.to_dict() for s in servers]
+
+    @app.post("/api/servers")
+    async def add_server(payload: dict):
+        data = {k: v for k, v in payload.items() if k in Server.__dataclass_fields__}
+        if "auth_type" in data:
+            data["auth_type"] = AuthType(data["auth_type"])
+        s = Server(**data)
+        await db.upsert_server(s)
+        # system group
+        g = PortGroup(server_id=s.id, name="System", description="Default system ports", is_system=True)
+        await db.upsert_port_group(g)
+        ports_to_add = []
+        for pd in DEFAULT_SYSTEM_PORTS:
+            ports_to_add.append(Port(group_id=g.id, name=pd["name"], number=pd["number"],
+                     check_type=pd.get("check_type", "tcp"),
+                     http_path=pd.get("http_path", "/"),
+                     expected_status=pd.get("expected_status", 200)))
+        await db.upsert_ports(ports_to_add)
+        sched.start_server(s)
+        sched.invalidate_ports(s.id)
+        return s.to_dict()
+
+    @app.delete("/api/servers/{server_id}")
+    async def delete_server(server_id: str):
+        await db.delete_server(server_id)
+        sched.stop_server(server_id)
+        return {"ok": True}
+
+    @app.get("/api/servers/{server_id}/metrics")
+    async def server_metrics(server_id: str, limit: int = 200):
+        m = await state.get_metric(server_id)
+        hist = await state.get_history(server_id, limit)
+        return {"latest": m.to_dict() if m else None,
+                "history": [x.to_dict() for x in hist]}
+
+    @app.get("/api/servers/{server_id}/ports")
+    async def server_ports(server_id: str):
+        ports = await db.list_ports_for_server(server_id)
+        groups = await db.list_port_groups(server_id)
+        checks = await state.get_port_checks(server_id)
+        return {
+            "groups": [g.to_dict() for g in groups],
+            "ports": [p.to_dict() for p in ports],
+            "checks": {k: v.to_dict() for k, v in checks.items()},
+        }
+
+    @app.post("/api/servers/{server_id}/groups")
+    async def add_group(server_id: str, payload: dict):
+        g = PortGroup(server_id=server_id, name=payload.get("name", ""),
+                      description=payload.get("description", ""), color=payload.get("color", "#4a90d9"))
+        await db.upsert_port_group(g)
+        sched.invalidate_ports(server_id)
+        return g.to_dict()
+
+    @app.post("/api/servers/{server_id}/ports")
+    async def add_port(server_id: str, payload: dict):
+        p = Port(**{k: v for k, v in payload.items() if k in Port.__dataclass_fields__})
+        await db.upsert_port(p)
+        sched.invalidate_ports(server_id)
+        return p.to_dict()
+
+    @app.get("/api/alerts")
+    async def list_alerts(server_id: str = None, limit: int = 200):
+        alerts = await db.list_alerts(server_id=server_id, limit=limit)
+        return [a.to_dict() for a in alerts]
+
+    @app.get("/api/maintenance")
+    async def list_maintenance(server_id: str = None):
+        return [w.to_dict() for w in await db.list_maintenance_windows(server_id)]
+
+    @app.post("/api/maintenance")
+    async def add_maintenance(payload: dict):
+        w = MaintenanceWindow(**{k: v for k, v in payload.items() if k in MaintenanceWindow.__dataclass_fields__})
+        await db.add_maintenance_window(w)
+        return w.to_dict()
+
+    @app.delete("/api/maintenance/{wid}")
+    async def delete_maintenance(wid: str):
+        await db.delete_maintenance_window(wid)
+        return {"ok": True}
+
+    @app.get("/api/servers/{server_id}/inventory")
+    async def server_inventory(server_id: str):
+        s = await db.get_server(server_id)
+        if s is None:
+            return {"error": "not found"}
+        import json
+        try:
+            return json.loads(s.inventory) if s.inventory else {}
+        except Exception:
+            return {"raw": s.inventory}
+
+    @app.get("/api/templates")
+    async def list_templates():
+        return [t.to_dict() for t in await db.list_templates()]
+
+    @app.post("/api/templates")
+    async def create_template(payload: dict):
+        # payload may include server_id to snapshot
+        if "server_id" in payload:
+            sid = payload["server_id"]
+            groups = await db.list_port_groups(sid)
+            ports = await db.list_ports_for_server(sid)
+            t = ServerTemplate(
+                name=payload.get("name", "Template"),
+                description=payload.get("description", ""),
+                groups_json=json.dumps([g.to_dict() for g in groups]),
+                ports_json=json.dumps([p.to_dict() for p in ports]),
+            )
+        else:
+            t = ServerTemplate(**{k: v for k, v in payload.items() if k in ServerTemplate.__dataclass_fields__})
+        await db.add_template(t)
+        return t.to_dict()
+
+    @app.delete("/api/templates/{tid}")
+    async def delete_template(tid: str):
+        await db.delete_template(tid)
+        return {"ok": True}
+
+    @app.post("/api/servers/from_template")
+    async def create_from_template(payload: dict):
+        tid = payload.get("template_id")
+        tmpl = None
+        for t in await db.list_templates():
+            if t.id == tid:
+                tmpl = t; break
+        if tmpl is None:
+            return {"error": "template not found"}
+        s = Server(name=payload.get("name", "New server"), host=payload.get("host", ""),
+                   ssh_port=int(payload.get("ssh_port", 22)), username=payload.get("username", ""),
+                   auth_type=AuthType(payload.get("auth_type", "key")), client=payload.get("client", ""))
+        await db.upsert_server(s)
+        import json
+        groups = [PortGroup.from_dict(g) for g in json.loads(tmpl.groups_json or "[]")]
+        # remap group ids
+        id_map = {}
+        new_groups = []
+        for g in groups:
+            ng = PortGroup(server_id=s.id, name=g.name, description=g.description, color=g.color, is_system=g.is_system)
+            id_map[g.id] = ng.id
+            new_groups.append(ng)
+        await asyncio.gather(*[db.upsert_port_group(g) for g in new_groups])
+        ports = [Port.from_dict(p) for p in json.loads(tmpl.ports_json or "[]")]
+        new_ports = []
+        for p in ports:
+            np_ = Port(group_id=id_map.get(p.group_id, p.group_id), name=p.name, number=p.number,
+                       protocol=p.protocol, check_type=p.check_type, http_path=p.http_path,
+                       expected_status=p.expected_status, timeout_s=p.timeout_s, enabled=p.enabled)
+            new_ports.append(np_)
+        await db.upsert_ports(new_ports)
+        sched.start_server(s)
+        sched.invalidate_ports(s.id)
+        return s.to_dict()
+
+    @app.post("/api/alerts/{alert_id}/ack")
+    async def ack_alert(alert_id: str):
+        await db.ack_alert(alert_id)
+        return {"ok": True}
+
+    @app.get("/api/export/{server_id}/csv")
+    async def export_csv(server_id: str, limit: int = 5000):
+        data = await db.export_metrics_csv(server_id, limit)
+        return {"csv": data}
+
+    @app.get("/api/export/{server_id}/json")
+    async def export_json(server_id: str, limit: int = 5000):
+        data = await db.export_metrics_json(server_id, limit)
+        return JSONResponse(content=json.loads(data))
+
+    @app.websocket("/ws")
+    async def websocket_endpoint(ws: WebSocket):
+        await ws.accept()
+        try:
+            while True:
+                servers = await db.list_servers()
+                payload = {"servers": [s.to_dict() for s in servers]}
+                # include metrics for selected? send all latest
+                metrics = {}
+                for s in servers:
+                    m = await state.get_metric(s.id)
+                    if m:
+                        metrics[s.id] = m.to_dict()
+                payload["metrics"] = metrics
+                checks_all = {}
+                for s in servers:
+                    checks_all[s.id] = {k: v.to_dict() for k, v in (await state.get_port_checks(s.id)).items()}
+                payload["checks"] = checks_all
+                await ws.send_text(json.dumps(payload))
+                await asyncio.sleep(2)
+        except WebSocketDisconnect:
+            pass
+
+    return app
+
+
+async def run_web_server(args, db, state, ssh, sched):
+    app = create_app(db, state, ssh, sched)
+    config = uvicorn.Config(app, host=args.web_host, port=args.web_port, log_level="info")
+    server = uvicorn.Server(config)
+    await server.serve()

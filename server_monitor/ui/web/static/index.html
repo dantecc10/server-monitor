@@ -1,0 +1,96 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<title>Server Monitor</title>
+<style>
+  body { font-family: system-ui, sans-serif; margin: 0; background: #0f1115; color: #e6e6e6; }
+  header { background: #161a22; padding: 12px 20px; display: flex; align-items: center; gap: 12px; }
+  h1 { margin: 0; font-size: 20px; color: #7dd3fc; }
+  .container { padding: 20px; }
+  .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(280px,1fr)); gap: 12px; }
+  .card { background: #1c212b; border-radius: 10px; padding: 14px; }
+  .card h3 { margin: 0 0 8px 0; color: #9ca3af; font-size: 13px; text-transform: uppercase; }
+  .val { font-size: 28px; font-weight: bold; }
+  .bar { height: 8px; background: #2a2f3a; border-radius: 4px; overflow: hidden; margin-top: 8px; }
+  .bar > div { height: 100%; background: #2563eb; }
+  table { width: 100%; border-collapse: collapse; margin-top: 12px; }
+  th, td { padding: 8px; border-bottom: 1px solid #2a2f3a; text-align: left; font-size: 13px; }
+  th { color: #9ca3af; }
+  .up { color: #22c55e; } .down { color: #ef4444; } .timeout { color: #f59e0b; }
+  .server { background: linear-gradient(135deg,#1c212b,#181c25); border-radius: 12px; padding: 16px; margin-bottom: 14px; border: 1px solid #232838; box-shadow: 0 4px 20px rgba(0,0,0,0.3); }
+  .server h2 { margin: 0 0 10px 0; font-size: 17px; }
+  input, button { padding: 6px 10px; border-radius: 6px; border: 1px solid #2a2f3a; background: #161a22; color: #e6e6e6; }
+  button { background: #2563eb; cursor: pointer; }
+  .row { display: flex; gap: 8px; margin: 8px 0; }
+</style>
+</head>
+<body>
+<header><h1>Server Monitor</h1><span style="color:#9ca3af">Web Dashboard</span></header>
+<div class="container">
+  <div class="row">
+    <input id="name" placeholder="Name">
+    <input id="host" placeholder="Host">
+    <input id="port" placeholder="SSH port" value="22" style="width:80px">
+    <input id="user" placeholder="Username">
+    <select id="auth"><option value="key">key</option><option value="password">password</option></select>
+    <input id="keypath" placeholder="Key path">
+    <button onclick="addServer()">Add Server</button>
+  </div>
+  <div id="servers"></div>
+</div>
+<script>
+let ws;
+function connect() {
+  ws = new WebSocket(`ws://${location.host}/ws`);
+  ws.onmessage = (e) => {
+    const data = JSON.parse(e.data);
+    render(data);
+  };
+  ws.onclose = () => setTimeout(connect, 2000);
+}
+function render(data) {
+  const servers = data.servers || [];
+  const metrics = data.metrics || {};
+  const checks = data.checks || {};
+  const container = document.getElementById('servers');
+  container.innerHTML = '';
+  for (const s of servers) {
+    const m = metrics[s.id];
+    const div = document.createElement('div');
+    div.className = 'server';
+    let html = `<h2>${s.name} <span style="color:#9ca3af;font-size:12px">${s.host}</span> <span style="float:right" class="${s.status}">${s.status}</span></h2>`;
+    if (m) {
+      html += `<div class="grid">
+        <div class="card"><h3>CPU</h3><div class="val">${m.cpu_percent.toFixed(1)}%</div><div class="bar"><div style="width:${m.cpu_percent}%"></div></div></div>
+        <div class="card"><h3>Memory</h3><div class="val">${m.mem_percent.toFixed(1)}%</div><div class="bar"><div style="width:${m.mem_percent}%"></div></div></div>
+        <div class="card"><h3>Disk</h3><div class="val">${m.disk_percent.toFixed(1)}%</div><div class="bar"><div style="width:${m.disk_percent}%"></div></div></div>
+        <div class="card"><h3>Load (1m)</h3><div class="val">${m.load1.toFixed(2)}</div></div>
+      </div>`;
+    }
+    const cs = checks[s.id] || {};
+    const ports = []; // need fetch ports list; simple: show checks keys
+    html += `<table><thead><tr><th>Port ID</th><th>Status</th><th>Latency (ms)</th></tr></thead><tbody>`;
+    for (const [pid, c] of Object.entries(cs)) {
+      html += `<tr><td>${pid}</td><td class="${c.status}">${c.status}</td><td>${c.latency_ms.toFixed(0)}</td></tr>`;
+    }
+    html += `</tbody></table>`;
+    div.innerHTML = html;
+    container.appendChild(div);
+  }
+}
+async function addServer() {
+  const payload = {
+    name: document.getElementById('name').value,
+    host: document.getElementById('host').value,
+    ssh_port: parseInt(document.getElementById('port').value || '22'),
+    username: document.getElementById('user').value,
+    auth_type: document.getElementById('auth').value,
+    key_path: document.getElementById('keypath').value,
+  };
+  await fetch('/api/servers', {method:'POST', headers:{'Content-Type':'application/json'}, body: JSON.stringify(payload)});
+}
+connect();
+</script>
+</body>
+</html>

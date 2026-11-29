@@ -1,0 +1,73 @@
+name: Release AppImage
+
+on:
+  push:
+    tags:
+      - "v*"
+  workflow_dispatch:
+
+jobs:
+  build-linux:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+
+      - name: Install system dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y libgtk-3-0 gir1.2-gtk-3.0 libgirepository1.0-dev \
+            libcairo2-dev pkg-config patchelf desktop-file-utils libfuse2
+
+      - name: Install Python dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Build with PyInstaller
+        run: |
+          pyinstaller --noconfirm --windowed --name server-monitor server_monitor/__main__.py
+
+      - name: Download appimagetool
+        run: |
+          wget -q https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
+          chmod +x appimagetool-x86_64.AppImage
+
+      - name: Prepare AppDir
+        run: |
+          mkdir -p AppDir/usr/bin AppDir/usr/share/applications AppDir/usr/share/icons/hicolor/256x256/apps
+          cp -r dist/server-monitor/* AppDir/usr/bin/
+          cp packaging/appimage/server-monitor.desktop AppDir/usr/share/applications/
+          cp packaging/appimage/server-monitor.png AppDir/usr/share/icons/hicolor/256x256/apps/ 2>/dev/null || true
+          cp packaging/appimage/AppRun AppDir/AppRun
+          chmod +x AppDir/AppRun
+
+      - name: Build AppImage
+        run: |
+          ./appimagetool-x86_64.AppImage AppDir ServerMonitor-x86_64.AppImage
+
+      - name: Checksums
+        run: |
+          sha256sum ServerMonitor-x86_64.AppImage > checksums.txt
+          cat checksums.txt
+
+      - name: Upload artifacts
+        uses: actions/upload-artifact@v4
+        with:
+          name: ServerMonitor-AppImage
+          path: |
+            ServerMonitor-x86_64.AppImage
+            checksums.txt
+
+      - name: Create GitHub Release
+        if: startsWith(github.ref, 'refs/tags/')
+        uses: softprops/action-gh-release@v2
+        with:
+          files: |
+            ServerMonitor-x86_64.AppImage
+            checksums.txt

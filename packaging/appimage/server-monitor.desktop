@@ -1,0 +1,8 @@
+[Desktop Entry]
+Type=Application
+Name=Server Monitor
+Comment=Real-time server monitoring panel
+Exec=server-monitor
+Icon=server-monitor
+Categories=System;Monitor;
+Terminal=false

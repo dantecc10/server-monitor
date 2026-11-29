@@ -1,0 +1,15 @@
+psutil>=5.9
+paramiko>=2.12
+rich>=13.0
+PyGObject>=3.42
+pycairo>=1.25
+requests>=2.31
+PyYAML>=6.0
+cryptography>=41.0
+textual>=0.50
+fastapi>=0.110
+uvicorn>=0.27
+aiosqlite>=0.20
+matplotlib>=3.8
+keyring>=24.0
+httpx>=0.27

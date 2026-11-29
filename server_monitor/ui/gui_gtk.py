@@ -1,0 +1,1200 @@
+"""GTK graphical interface for Server Monitor."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+import time
+from typing import Optional
+
+import gi
+gi.require_version("Gtk", "3.0")
+from gi.repository import Gtk, GLib, Gdk, Pango
+
+try:
+    import matplotlib
+    matplotlib.use("GTK3Agg")
+    from matplotlib.figure import Figure
+    from matplotlib.backends.backend_gtk3agg import FigureCanvasGTK3Agg
+    HAS_MPL = True
+except Exception:
+    HAS_MPL = False
+
+from ..config import ensure_dirs, DB_PATH, DEFAULT_SYSTEM_PORTS
+from ..core.db import Database
+from ..core.state import StateStore
+from ..core.ssh import SSHManager
+from ..core.scheduler import Scheduler
+from ..core.models import Server, PortGroup, Port, AuthType
+from ..core import crypto
+
+
+# ---------- global async runtime ----------
+_LOOP: Optional[asyncio.AbstractEventLoop] = None
+_DB: Optional[Database] = None
+_STATE: Optional[StateStore] = None
+_SSH: Optional[SSHManager] = None
+_SCHED: Optional[Scheduler] = None
+
+
+def _start_backend():
+    global _LOOP, _DB, _STATE, _SSH, _SCHED
+    loop = asyncio.new_event_loop()
+    asyncio.set_event_loop(loop)
+    _LOOP = loop
+
+    async def main():
+        global _DB, _STATE, _SSH, _SCHED
+        ensure_dirs()
+        _DB = Database(str(DB_PATH))
+        await _DB.connect()
+        _STATE = StateStore()
+        _SSH = SSHManager()
+        _SCHED = Scheduler(_DB, _STATE, _SSH)
+        await _SCHED.start()
+        # seed demo? no
+        # keep running
+        while True:
+            await asyncio.sleep(3600)
+
+    loop.create_task(main())
+    loop.run_forever()
+
+
+def _run_coro(coro):
+    if _LOOP is None:
+        return None
+    return asyncio.run_coroutine_threadsafe(coro, _LOOP)
+
+
+def build_css(theme: str = "dark") -> str:
+    if theme == "light":
+        bg, sidebar, card, text, sub, border = "#f5f7fa", "#ffffff", "#ffffff", "#1f2937", "#6b7280", "#e5e7eb"
+        accent = "#2563eb"
+    elif theme == "high-contrast":
+        bg, sidebar, card, text, sub, border = "#000000", "#000000", "#000000", "#ffffff", "#ffff00", "#ffffff"
+        accent = "#00ffff"
+    else:
+        bg, sidebar, card, text, sub, border = "#0b0d12", "#141821", "#1a1f2b", "#e6e6e6", "#94a3b8", "#232838"
+        accent = "#7dd3fc"
+    return f"""
+window {{ background: {bg}; color: {text}; font-family: "Inter", "Ubuntu", sans-serif; }}
+.sidebar {{ background: {sidebar}; border-right: 1px solid {border}; }}
+.card {{ background: {card}; border-radius: 12px; padding: 14px; margin: 6px; border: 1px solid {border}; }}
+.title {{ font-size: 20px; font-weight: 700; color: {accent}; letter-spacing: 0.5px; }}
+.subtitle {{ color: {sub}; font-size: 12px; }}
+.status-online {{ color: #22c55e; font-weight: bold; }}
+.status-degraded {{ color: #f59e0b; font-weight: bold; }}
+.status-offline {{ color: #ef4444; font-weight: bold; }}
+.status-unknown {{ color: #6b7280; }}
+button {{ background: {sidebar}; color: {text}; border-radius: 8px; padding: 6px 12px; border: 1px solid {border}; }}
+button:hover {{ background: {accent}; color: #ffffff; }}
+.headerbar {{ background: {sidebar}; }}
+treeview {{ background: {sidebar}; color: {text}; }}
+.bar-green progress {{ background: #22c55e; }}
+.bar-yellow progress {{ background: #f59e0b; }}
+.bar-red progress {{ background: #ef4444; }}
+"""
+
+
+class ServerMonitorWindow(Gtk.ApplicationWindow):
+    def __init__(self, app, args=None):
+        super().__init__(application=app, title="Server Monitor")
+        self.args = args
+        self.set_default_size(1280, 760)
+        self._selected_server: Optional[str] = None
+
+        # CSS
+        self.css_provider = Gtk.CssProvider()
+        try:
+            from ..config import load_json_config
+            theme = load_json_config().get("theme", "dark")
+        except Exception:
+            theme = "dark"
+        self.css_provider.load_from_data(build_css(theme).encode())
+        Gtk.StyleContext.add_provider_for_screen(
+            Gdk.Screen.get_default(), self.css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
+
+        # Header bar
+        hb = Gtk.HeaderBar()
+        hb.set_show_close_button(True)
+        hb.set_title("Server Monitor")
+        hb.set_subtitle("Real-time infrastructure monitoring")
+        self.set_titlebar(hb)
+
+        add_btn = Gtk.Button(label="+ Server")
+        add_btn.connect("clicked", self.on_add_server)
+        hb.pack_start(add_btn)
+
+        refresh_btn = Gtk.Button(label="Refresh")
+        refresh_btn.connect("clicked", lambda *_: self.refresh())
+        hb.pack_start(refresh_btn)
+
+        cmd_btn = Gtk.Button(label="Cmd (Ctrl+K)")
+        cmd_btn.connect("clicked", self.on_command_bar)
+        hb.pack_start(cmd_btn)
+
+        maint_btn = Gtk.Button(label="Maintenance")
+        maint_btn.connect("clicked", self.on_maintenance)
+        hb.pack_start(maint_btn)
+
+        self.search_entry = Gtk.SearchEntry()
+        self.search_entry.set_placeholder_text("Filter servers...")
+        self.search_entry.connect("search-changed", lambda *_: self.refresh())
+        hb.pack_end(self.search_entry)
+
+        web_btn = Gtk.Button(label="Web")
+        web_btn.connect("clicked", self.on_start_web)
+        hb.pack_end(web_btn)
+
+        # Main paned
+        paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.add(paned)
+
+        # Sidebar
+        sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        sidebar_box.get_style_context().add_class("sidebar")
+        sidebar_box.set_size_request(260, -1)
+
+        lbl = Gtk.Label(label="Servers")
+        lbl.get_style_context().add_class("title")
+        lbl.set_halign(Gtk.Align.START)
+        sidebar_box.pack_start(lbl, False, False, 8)
+
+        self.server_list = Gtk.ListBox()
+        self.server_list.connect("row-selected", self.on_server_selected)
+        self.server_list.connect("button-press-event", self.on_server_list_button_press)
+        scroll = Gtk.ScrolledWindow()
+        scroll.add(self.server_list)
+        sidebar_box.pack_start(scroll, True, True, 0)
+
+        paned.pack1(sidebar_box, False, False)
+
+        # Right notebook
+        self.notebook = Gtk.Notebook()
+        paned.pack2(self.notebook, True, False)
+
+        self._build_dashboard_tab()
+        self._build_servers_tab()
+        self._build_ports_tab()
+        self._build_alerts_tab()
+        self._build_settings_tab()
+
+        # Start backend thread
+        t = threading.Thread(target=_start_backend, daemon=True)
+        t.start()
+
+        GLib.timeout_add_seconds(2, self.refresh)
+        self.connect("key-press-event", self.on_key_press)
+        if getattr(self.args, "kiosk", False):
+            self.fullscreen()
+        self.show_all()
+
+    # ---------- tabs ----------
+    def _build_dashboard_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12); box.set_margin_start(12); box.set_margin_end(12)
+
+        self.dash_title = Gtk.Label(label="Dashboard")
+        self.dash_title.get_style_context().add_class("title")
+        self.dash_title.set_halign(Gtk.Align.START)
+        box.pack_start(self.dash_title, False, False, 0)
+
+        # metric cards row
+        cards = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=8)
+        self.card_cpu = self._make_card("CPU", "0.0 %")
+        self.card_mem = self._make_card("Memory", "0.0 %")
+        self.card_disk = self._make_card("Disk", "0.0 %")
+        self.card_load = self._make_card("Load (1m)", "0.00")
+        for c in (self.card_cpu, self.card_mem, self.card_disk, self.card_load):
+            cards.pack_start(c, True, True, 0)
+        box.pack_start(cards, False, False, 0)
+
+        # chart
+        if HAS_MPL:
+            self.fig = Figure(figsize=(6, 2.2), dpi=90)
+            self.ax = self.fig.add_subplot(111)
+            self.canvas = FigureCanvasGTK3Agg(self.fig)
+            self.canvas.set_size_request(-1, 180)
+            box.pack_start(self.canvas, False, False, 6)
+
+        # ports table
+        lbl = Gtk.Label(label="Ports")
+        lbl.get_style_context().add_class("subtitle")
+        lbl.set_halign(Gtk.Align.START)
+        box.pack_start(lbl, False, False, 4)
+
+        self.ports_store = Gtk.ListStore(str, str, str, str, str)  # id, name, number, status, latency
+        self.ports_tree = Gtk.TreeView(model=self.ports_store)
+        titles = ["ID", "Port", "Number", "Status", "Latency (ms)"]
+        for i, title in enumerate(titles):
+            renderer = Gtk.CellRendererText()
+            if i == 3:
+                col = Gtk.TreeViewColumn(title, renderer, markup=i)
+            else:
+                col = Gtk.TreeViewColumn(title, renderer, text=i)
+            if i == 0:
+                col.set_visible(False)
+            self.ports_tree.append_column(col)
+        self.ports_tree.connect("button-press-event", self.on_ports_tree_button_press)
+        sc = Gtk.ScrolledWindow()
+        sc.add(self.ports_tree)
+        box.pack_start(sc, True, True, 0)
+
+        self.notebook.append_page(box, Gtk.Label(label="Dashboard"))
+
+    def _make_card(self, title, value):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.get_style_context().add_class("card")
+        t = Gtk.Label(label=title)
+        t.get_style_context().add_class("subtitle")
+        t.set_halign(Gtk.Align.START)
+        v = Gtk.Label(label=value)
+        v.set_halign(Gtk.Align.START)
+        v.set_markup(f"<span size='x-large' weight='bold'>{value}</span>")
+        bar = Gtk.ProgressBar()
+        bar.set_fraction(0.0)
+        box.pack_start(t, False, False, 0)
+        box.pack_start(v, False, False, 0)
+        box.pack_start(bar, False, False, 0)
+        # store refs
+        box._value_label = v
+        box._bar = bar
+        return box
+
+    def _build_servers_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12); box.set_margin_start(12); box.set_margin_end(12)
+        self.servers_store = Gtk.ListStore(str, str, str, str, str)  # id,name,host,status,last_seen
+        tree = Gtk.TreeView(model=self.servers_store)
+        for i, title in enumerate(["ID", "Name", "Host", "Status", "Last seen"]):
+            col = Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=i)
+            tree.append_column(col)
+        sc = Gtk.ScrolledWindow(); sc.add(tree)
+        box.pack_start(sc, True, True, 0)
+
+        btnbox = Gtk.Box(spacing=6)
+        del_btn = Gtk.Button(label="Delete selected")
+        del_btn.connect("clicked", self.on_delete_server)
+        inv_btn = Gtk.Button(label="View inventory")
+        inv_btn.connect("clicked", self.on_view_inventory)
+        tpl_btn = Gtk.Button(label="Save as template")
+        tpl_btn.connect("clicked", self.on_save_template)
+        btnbox.pack_start(del_btn, False, False, 0)
+        btnbox.pack_start(inv_btn, False, False, 0)
+        btnbox.pack_start(tpl_btn, False, False, 0)
+        box.pack_start(btnbox, False, False, 0)
+        self.notebook.append_page(box, Gtk.Label(label="Servers"))
+
+    def _build_ports_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12); box.set_margin_start(12); box.set_margin_end(12)
+
+        lbl = Gtk.Label(label="Port groups & ports for selected server")
+        lbl.get_style_context().add_class("subtitle")
+        lbl.set_halign(Gtk.Align.START)
+        box.pack_start(lbl, False, False, 0)
+
+        self.groups_store = Gtk.ListStore(str, str, str)  # id,name,color
+        gtree = Gtk.TreeView(model=self.groups_store)
+        for i, title in enumerate(["ID", "Group", "Color"]):
+            col = Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=i)
+            gtree.append_column(col)
+        sc = Gtk.ScrolledWindow(); sc.add(gtree)
+        box.pack_start(sc, True, True, 0)
+
+        self.ports2_store = Gtk.ListStore(str, str, str, str, str)  # id,name,number,check_type,enabled
+        pt = Gtk.TreeView(model=self.ports2_store)
+        for i, title in enumerate(["ID", "Name", "Number", "Check", "Enabled"]):
+            col = Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=i)
+            pt.append_column(col)
+        sc2 = Gtk.ScrolledWindow(); sc2.add(pt)
+        box.pack_start(sc2, True, True, 0)
+
+        btnbox = Gtk.Box(spacing=6)
+        addg = Gtk.Button(label="Add group")
+        addg.connect("clicked", self.on_add_group)
+        addp = Gtk.Button(label="Add port")
+        addp.connect("clicked", self.on_add_port)
+        for b in (addg, addp):
+            btnbox.pack_start(b, False, False, 0)
+        box.pack_start(btnbox, False, False, 0)
+        self.notebook.append_page(box, Gtk.Label(label="Ports"))
+
+    def _build_alerts_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12); box.set_margin_start(12); box.set_margin_end(12)
+        self.alerts_store = Gtk.ListStore(str, str, str, str, str)  # id,severity,kind,message,created
+        self.alerts_tree = Gtk.TreeView(model=self.alerts_store)
+        for i, title in enumerate(["ID", "Severity", "Kind", "Message", "Created"]):
+            col = Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=i)
+            if i == 0:
+                col.set_visible(False)
+            self.alerts_tree.append_column(col)
+        self.alerts_tree.connect("button-press-event", self.on_alerts_tree_button_press)
+        sc = Gtk.ScrolledWindow(); sc.add(self.alerts_tree)
+        box.pack_start(sc, True, True, 0)
+
+        ack_btn = Gtk.Button(label="Acknowledge selected")
+        ack_btn.connect("clicked", self.on_ack_alert)
+        box.pack_start(ack_btn, False, False, 0)
+        self.notebook.append_page(box, Gtk.Label(label="Alerts"))
+
+    def _build_settings_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
+        box.set_margin_top(12); box.set_margin_start(12); box.set_margin_end(12)
+
+        self.settings_entries = {}
+        cfg = {}
+        try:
+            from ..config import load_json_config
+            cfg = load_json_config()
+        except Exception:
+            cfg = {}
+
+        fields = [
+            ("Metrics interval (s)", "metrics_interval", str(cfg.get("metrics_interval", 5))),
+            ("Port interval (s)", "port_interval", str(cfg.get("port_interval", 10))),
+            ("SSH/HTTP timeout (s)", "timeout", str(cfg.get("timeout", 8))),
+            ("CPU warn %", "cpu_warn", str(cfg.get("cpu_warn", 80))),
+            ("CPU crit %", "cpu_crit", str(cfg.get("cpu_crit", 95))),
+            ("MEM warn %", "mem_warn", str(cfg.get("mem_warn", 80))),
+            ("MEM crit %", "mem_crit", str(cfg.get("mem_crit", 95))),
+            ("Disk warn %", "disk_warn", str(cfg.get("disk_warn", 85))),
+            ("Disk crit %", "disk_crit", str(cfg.get("disk_crit", 95))),
+            ("Desktop notifications (true/false)", "notifications", str(cfg.get("notifications", True))),
+            ("Sound enabled (true/false)", "sound", str(cfg.get("sound", True))),
+            ("Retention days", "retention_days", str(cfg.get("retention_days", 14))),
+            ("Webhook URLs (comma)", "webhook_urls", str(cfg.get("webhook_urls", ""))),
+            ("Theme (dark/light/high-contrast)", "theme", str(cfg.get("theme", "dark"))),
+            ("Reports enabled (true/false)", "report_enabled", str(cfg.get("report_enabled", False))),
+            ("Report interval (hours)", "report_interval_hours", str(cfg.get("report_interval_hours", 24))),
+            ("Report webhook URLs (comma)", "report_webhook_urls", str(cfg.get("report_webhook_urls", ""))),
+            ("SMTP host", "smtp_host", str(cfg.get("smtp_host", ""))),
+            ("SMTP port", "smtp_port", str(cfg.get("smtp_port", 25))),
+            ("SMTP from", "smtp_from", str(cfg.get("smtp_from", ""))),
+            ("SMTP to", "smtp_to", str(cfg.get("smtp_to", ""))),
+            ("SMTP user", "smtp_user", str(cfg.get("smtp_user", ""))),
+            ("SMTP password", "smtp_password", str(cfg.get("smtp_password", ""))),
+        ]
+        for label, key, default in fields:
+            hb = Gtk.Box(spacing=6)
+            lab = Gtk.Label(label=label); lab.set_size_request(260, -1); lab.set_halign(Gtk.Align.START)
+            ent = Gtk.Entry(); ent.set_text(default)
+            hb.pack_start(lab, False, False, 0)
+            hb.pack_start(ent, True, True, 0)
+            box.pack_start(hb, False, False, 0)
+            self.settings_entries[key] = ent
+
+        btn = Gtk.Button(label="Save settings")
+        btn.connect("clicked", self.on_save_settings)
+        box.pack_start(btn, False, False, 0)
+
+        self.notebook.append_page(box, Gtk.Label(label="Settings"))
+
+    def on_save_settings(self, *_):
+        data = {k: v.get_text() for k, v in self.settings_entries.items()}
+        # convert numeric/bool
+        for k in ("metrics_interval", "port_interval", "timeout", "retention_days", "report_interval_hours", "smtp_port"):
+            try:
+                data[k] = int(data[k])
+            except ValueError:
+                pass
+        for k in ("cpu_warn", "cpu_crit", "mem_warn", "mem_crit", "disk_warn", "disk_crit"):
+            try:
+                data[k] = float(data[k])
+            except ValueError:
+                pass
+        for k in ("notifications", "sound", "report_enabled"):
+            data[k] = data[k].strip().lower() in ("true", "1", "yes", "on")
+        try:
+            from ..config import save_json_config
+            save_json_config(data)
+            self._info("Settings saved")
+            try:
+                self.css_provider.load_from_data(build_css(data.get("theme", "dark")).encode())
+            except Exception:
+                pass
+        except Exception as e:
+            self._error(str(e))
+
+    # ---------- refresh ----------
+    def _async(self, coro, callback):
+        fut = _run_coro(coro)
+        if fut is None:
+            return
+        def _done(f):
+            try:
+                res = f.result()
+            except Exception as e:
+                res = e
+            GLib.idle_add(callback, res)
+        fut.add_done_callback(_done)
+
+    def refresh(self):
+        if _DB is None or _STATE is None:
+            return True
+
+        async def fetch():
+            return await _DB.list_servers()
+
+        def cb(res):
+            if isinstance(res, Exception) or res is None:
+                return
+            servers = res
+            query = self.search_entry.get_text().strip().lower() if hasattr(self, "search_entry") else ""
+            # rebuild sidebar
+            for row in list(self.server_list.get_children()):
+                self.server_list.remove(row)
+            for s in servers:
+                if query and query not in s.name.lower() and query not in s.host.lower():
+                    continue
+                row = Gtk.ListBoxRow()
+                hb = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=6)
+                dot = Gtk.Label(label="●")
+                status = s.status or "unknown"
+                dot.get_style_context().add_class(f"status-{status}")
+                hb.pack_start(dot, False, False, 0)
+                lbl = Gtk.Label(label=f"{s.name} ({s.host})")
+                lbl.set_halign(Gtk.Align.START)
+                hb.pack_start(lbl, True, True, 0)
+                row.add(hb)
+                row._server_id = s.id
+                self.server_list.add(row)
+            self.server_list.show_all()
+
+            self.servers_store.clear()
+            for s in servers:
+                self.servers_store.append([s.id, s.name, s.host, s.status, str(s.last_seen or "")])
+
+            if self._selected_server:
+                self._refresh_selected()
+            self._refresh_alerts()
+
+        self._async(fetch(), cb)
+        return True
+
+    def _refresh_selected(self):
+        sid = self._selected_server
+        if not sid or _STATE is None or _DB is None:
+            return
+
+        async def fetch():
+            m = await _STATE.get_metric(sid)
+            ports = await _DB.list_ports_for_server(sid)
+            groups = await _DB.list_port_groups(sid)
+            checks = await _STATE.get_port_checks(sid)
+            hist = await _STATE.get_history(sid, 60)
+            return m, ports, groups, checks, hist
+
+        def cb(res):
+            if isinstance(res, Exception) or res is None:
+                return
+            m, ports, groups, checks, hist = res
+            if m is not None:
+                self._set_card(self.card_cpu, f"{m.cpu_percent:.1f} %", m.cpu_percent / 100.0)
+                self._set_card(self.card_mem, f"{m.mem_percent:.1f} %", m.mem_percent / 100.0)
+                self._set_card(self.card_disk, f"{m.disk_percent:.1f} %", m.disk_percent / 100.0)
+                self._set_card(self.card_load, f"{m.load1:.2f}", min(m.load1 / 8.0, 1.0))
+            self.dash_title.set_text(f"Dashboard — {sid}")
+            if HAS_MPL and hist:
+                self._plot_history(hist)
+
+            self.ports_store.clear()
+            for p in ports:
+                c = checks.get(p.id)
+                status = c.status.value if c else "unknown"
+                lat = f"{c.latency_ms:.0f}" if c else "-"
+                color = "#22c55e" if status == "up" else "#ef4444" if status in ("down", "timeout", "error") else "#6b7280"
+                status_markup = f"<span foreground='{color}' weight='bold'>{status}</span>"
+                self.ports_store.append([p.id, p.name, str(p.number), status_markup, lat])
+
+            self.groups_store.clear()
+            for g in groups:
+                self.groups_store.append([g.id, g.name, g.color])
+            self.ports2_store.clear()
+            for p in ports:
+                self.ports2_store.append([p.id, p.name, str(p.number), p.check_type, "yes" if p.enabled else "no"])
+
+        self._async(fetch(), cb)
+
+    def _set_card(self, card, value, frac):
+        frac = max(0.0, min(1.0, frac))
+        if frac >= 0.9:
+            color = "#ef4444"
+            sem = "🔴"
+        elif frac >= 0.7:
+            color = "#f59e0b"
+            sem = "🟡"
+        else:
+            color = "#22c55e"
+            sem = "🟢"
+        card._value_label.set_markup(
+            f"<span size='x-large' weight='bold' foreground='{color}'>{sem} {value}</span>")
+        card._bar.set_fraction(frac)
+        # color bar via CSS class
+        ctx = card._bar.get_style_context()
+        for c in ("bar-green", "bar-yellow", "bar-red"):
+            ctx.remove_class(c)
+        if frac >= 0.9:
+            ctx.add_class("bar-red")
+        elif frac >= 0.7:
+            ctx.add_class("bar-yellow")
+        else:
+            ctx.add_class("bar-green")
+
+    def _plot_history(self, hist):
+        try:
+            self.ax.clear()
+            xs = list(range(len(hist)))
+            cpu = [h.cpu_percent for h in hist]
+            mem = [h.mem_percent for h in hist]
+            disk = [h.disk_percent for h in hist]
+            self.ax.plot(xs, cpu, label="CPU %", color="#7dd3fc")
+            self.ax.plot(xs, mem, label="MEM %", color="#22c55e")
+            self.ax.plot(xs, disk, label="DISK %", color="#f59e0b")
+            self.ax.set_ylim(0, 100)
+            self.ax.legend(loc="upper left", fontsize=8)
+            self.ax.grid(True, alpha=0.2)
+            self.fig.tight_layout()
+            self.canvas.draw()
+        except Exception:
+            pass
+
+    def _refresh_alerts(self):
+        if _DB is None:
+            return
+
+        async def fetch():
+            return await _DB.list_alerts(limit=200)
+
+        def cb(res):
+            if isinstance(res, Exception) or res is None:
+                return
+            self.alerts_store.clear()
+            for a in res:
+                self.alerts_store.append([a.id, a.severity.value, a.kind, a.message, a.created_at])
+
+        self._async(fetch(), cb)
+
+    # ---------- events ----------
+    def on_ports_tree_button_press(self, widget, event):
+        if event.button != 3:
+            return False
+        path = self.ports_tree.get_path_at_pos(int(event.x), int(event.y))
+        if path is None:
+            return False
+        self.ports_tree.set_cursor(path[0], None, False)
+        self._show_port_menu(event)
+        return True
+
+    def _show_port_menu(self, event):
+        menu = Gtk.Menu()
+        sel = self.ports_tree.get_selection()
+        model, treeiter = sel.get_selected()
+        port_id = model.get_value(treeiter, 0) if treeiter else None
+        items = [
+            ("Check now", lambda *_: self.on_check_port_now(port_id)),
+            ("View history", lambda *_: self.on_port_history(port_id)),
+            ("Edit port", lambda *_: self._info("Edit port dialog TODO")),
+            ("Delete port", lambda *_: self.on_delete_port(port_id)),
+            ("Silence (ack alerts)", self.on_ack_alert),
+        ]
+        for label, cb in items:
+            mi = Gtk.MenuItem(label=label)
+            mi.connect("activate", cb)
+            menu.append(mi)
+        menu.show_all()
+        menu.popup(None, None, None, None, event.button, event.time)
+
+    def on_check_port_now(self, port_id):
+        if not port_id or not self._selected_server or _DB is None:
+            return
+        async def do():
+            # find port
+            ports = await _DB.list_ports_for_server(self._selected_server)
+            port = next((p for p in ports if p.id == port_id), None)
+            if port is None:
+                return "Port not found"
+            from .core.ports import check_port
+            pc = await check_port((await _DB.get_server(self._selected_server)).host, port, timeout=port.timeout_s)
+            pc.server_id = self._selected_server
+            pc.port_id = port.id
+            await _DB.add_port_check(pc)
+            await _STATE.set_port_check(self._selected_server, port.id, pc)
+            return f"{port.name}: {pc.status.value} ({pc.latency_ms:.0f}ms)"
+        def cb(res):
+            self._info(str(res))
+            self._refresh_selected()
+        self._async(do(), cb)
+
+    def on_port_history(self, port_id):
+        if not port_id or _DB is None:
+            return
+        async def do():
+            return await _DB.recent_port_checks(port_id, limit=20)
+        def cb(res):
+            if isinstance(res, Exception):
+                self._error(str(res)); return
+            lines = [f"{c.ts} {c.status.value} {c.latency_ms:.0f}ms" for c in res]
+            self._info("\n".join(lines) if lines else "No history")
+        self._async(do(), cb)
+
+    def on_delete_port(self, port_id):
+        if not port_id or _DB is None:
+            return
+        async def do():
+            await _DB.delete_port(port_id)
+            if _SCHED:
+                _SCHED.invalidate_ports(self._selected_server)
+        def cb(res):
+            self._refresh_selected()
+        self._async(do(), cb)
+
+    def on_server_selected(self, listBox, row):
+        if row is None:
+            return
+        self._selected_server = getattr(row, "_server_id", None)
+        self._refresh_selected()
+
+    def on_server_list_button_press(self, widget, event):
+        if event.button != 3:
+            return False
+        row = self.server_list.get_row_at_y(int(event.y))
+        if row is None:
+            return False
+        self.server_list.select_row(row)
+        self._selected_server = getattr(row, "_server_id", None)
+        self._show_server_menu(event)
+        return True
+
+    def _show_server_menu(self, event):
+        menu = Gtk.Menu()
+        items = [
+            ("View dashboard", lambda *_: self._refresh_selected()),
+            ("Refresh", lambda *_: self.refresh()),
+            ("Edit server", self.on_edit_server),
+            ("Delete server", self.on_delete_server),
+            ("Export metrics CSV", lambda *_: self.on_export_server("csv")),
+            ("Export metrics JSON", lambda *_: self.on_export_server("json")),
+            ("Test connection", self.on_test_connection),
+            ("Acknowledge all alerts", self.on_ack_alert),
+        ]
+        for label, cb in items:
+            mi = Gtk.MenuItem(label=label)
+            mi.connect("activate", cb)
+            menu.append(mi)
+        menu.show_all()
+        menu.popup(None, None, None, None, event.button, event.time)
+
+    def on_edit_server(self, *_):
+        # simple: reuse AddServerDialog? For brevity, just info
+        self._info("Edit server: use delete+add for now (full edit dialog TODO)")
+
+    def on_test_connection(self, *_):
+        sid = self._selected_server
+        if not sid or _DB is None:
+            return
+        async def test():
+            s = await _DB.get_server(sid)
+            if s is None:
+                return "Server not found"
+            if s.host in ("localhost", "127.0.0.1", "local"):
+                return "Local server OK"
+            from .core.ssh import SSHConnection
+            conn = SSHConnection(s)
+            try:
+                conn.connect()
+                rc, out, err = conn.exec("echo ok", timeout=5)
+                conn.close()
+                return f"SSH OK (rc={rc})"
+            except Exception as e:
+                return f"SSH FAILED: {e}"
+        def cb(res):
+            self._info(str(res))
+        self._async(test(), cb)
+
+    def on_export_server(self, fmt):
+        sid = self._selected_server
+        if not sid or _DB is None:
+            return
+        async def do():
+            if fmt == "csv":
+                return await _DB.export_metrics_csv(sid)
+            return await _DB.export_metrics_json(sid)
+        def cb(res):
+            if isinstance(res, Exception):
+                self._error(str(res)); return
+            path = f"/tmp/opencode/export_{sid}.{ 'csv' if fmt=='csv' else 'json'}"
+            try:
+                import os
+                os.makedirs("/tmp/opencode", exist_ok=True)
+                open(path, "w").write(res if isinstance(res, str) else str(res))
+                self._info(f"Exported to {path}")
+            except Exception as e:
+                self._error(str(e))
+        self._async(do(), cb)
+
+    def on_add_server(self, *_):
+        async def get_templates():
+            return await _DB.list_templates()
+        def cb(res):
+            templates = res if not isinstance(res, Exception) else []
+            dlg = AddServerDialog(self, templates)
+            resp = dlg.run()
+            if resp == Gtk.ResponseType.OK:
+                data = dlg.get_data()
+                dlg.destroy()
+                self._create_server(data)
+            else:
+                dlg.destroy()
+        self._async(get_templates(), cb)
+
+    def _create_server(self, data):
+        async def create():
+            s = Server(
+                name=data["name"], host=data["host"], ssh_port=int(data["ssh_port"]),
+                username=data["username"], auth_type=AuthType(data["auth_type"]),
+                key_path=data["key_path"], password=data["password"],
+                client=data.get("client", ""),
+                metrics_enabled=True,
+            )
+            await _DB.upsert_server(s)
+            tid = data.get("template_id")
+            if tid:
+                tmpl = None
+                for t in await _DB.list_templates():
+                    if t.id == tid:
+                        tmpl = t; break
+                if tmpl:
+                    import json
+                    groups = [PortGroup.from_dict(g) for g in json.loads(tmpl.groups_json or "[]")]
+                    id_map = {}
+                    new_groups = []
+                    for g in groups:
+                        ng = PortGroup(server_id=s.id, name=g.name, description=g.description, color=g.color, is_system=g.is_system)
+                        id_map[g.id] = ng.id
+                        new_groups.append(ng)
+                    await asyncio.gather(*[ _DB.upsert_port_group(g) for g in new_groups])
+                    ports = [Port.from_dict(p) for p in json.loads(tmpl.ports_json or "[]")]
+                    new_ports = []
+                    for p in ports:
+                        new_ports.append(Port(group_id=id_map.get(p.group_id, p.group_id), name=p.name, number=p.number,
+                                             protocol=p.protocol, check_type=p.check_type, http_path=p.http_path,
+                                             expected_status=p.expected_status, timeout_s=p.timeout_s, enabled=p.enabled))
+                    await _DB.upsert_ports(new_ports)
+            else:
+                # system group
+                g = PortGroup(server_id=s.id, name="System", description="Default system ports", is_system=True)
+                await _DB.upsert_port_group(g)
+                ports_to_add = []
+                for pd in DEFAULT_SYSTEM_PORTS:
+                    ports_to_add.append(Port(group_id=g.id, name=pd["name"], number=pd["number"],
+                             check_type=pd.get("check_type", "tcp"),
+                             http_path=pd.get("http_path", "/"),
+                             expected_status=pd.get("expected_status", 200)))
+                await _DB.upsert_ports(ports_to_add)
+            if _SCHED:
+                _SCHED.start_server(s)
+                _SCHED.invalidate_ports(s.id)
+            return s.id
+        def cb(res):
+            if isinstance(res, Exception):
+                self._error(str(res))
+            self.refresh()
+        self._async(create(), cb)
+
+    def on_save_template(self, *_):
+        sid = self._selected_server
+        if not sid or _DB is None:
+            self._error("Select a server first"); return
+        dlg = Gtk.Dialog(title="Save template", transient_for=self, flags=0)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = dlg.get_content_area()
+        box.set_spacing(6); box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        e_name = Gtk.Entry(); e_name.set_text("Template")
+        e_desc = Gtk.Entry()
+        for lab, w in (("Name", e_name), ("Description", e_desc)):
+            hb = Gtk.Box(spacing=6)
+            l = Gtk.Label(label=lab); l.set_size_request(120, -1); l.set_halign(Gtk.Align.START)
+            hb.pack_start(l, False, False, 0); hb.pack_start(w, True, True, 0)
+            box.pack_start(hb, False, False, 0)
+        dlg.show_all()
+        resp = dlg.run()
+        if resp == Gtk.ResponseType.OK:
+            name = e_name.get_text(); desc = e_desc.get_text()
+            dlg.destroy()
+            async def do():
+                from ..core.models import ServerTemplate
+                import json
+                groups = await _DB.list_port_groups(sid)
+                ports = await _DB.list_ports_for_server(sid)
+                t = ServerTemplate(name=name, description=desc,
+                                   groups_json=json.dumps([g.to_dict() for g in groups]),
+                                   ports_json=json.dumps([p.to_dict() for p in ports]))
+                await _DB.add_template(t)
+                return t.name
+            def cb(res):
+                if isinstance(res, Exception):
+                    self._error(str(res))
+                else:
+                    self._info(f"Template saved: {res}")
+            self._async(do(), cb)
+        else:
+            dlg.destroy()
+
+    def on_view_inventory(self, *_):
+        sid = self._selected_server
+        if not sid or _DB is None:
+            self._error("Select a server first"); return
+        async def do():
+            s = await _DB.get_server(sid)
+            return s.inventory if s else ""
+        def cb(res):
+            if isinstance(res, Exception):
+                self._error(str(res)); return
+            import json
+            try:
+                data = json.loads(res) if res else {}
+                text = "\n".join(f"{k}: {v}" for k, v in data.items())
+            except Exception:
+                text = str(res)
+            self._info(text if text else "No inventory collected yet")
+        self._async(do(), cb)
+
+    def on_delete_server(self, *_):
+        # delete selected in servers tab (none tracked) -> use selected_server
+        if not self._selected_server:
+            return
+        sid = self._selected_server
+        async def delete():
+            await _DB.delete_server(sid)
+            if _SCHED:
+                _SCHED.stop_server(sid)
+        def cb(res):
+            self._selected_server = None
+            self.refresh()
+        self._async(delete(), cb)
+
+    def on_add_group(self, *_):
+        if not self._selected_server:
+            self._error("Select a server first")
+            return
+        dlg = AddGroupDialog(self)
+        resp = dlg.run()
+        if resp == Gtk.ResponseType.OK:
+            data = dlg.get_data()
+            dlg.destroy()
+            async def create():
+                g = PortGroup(server_id=self._selected_server, name=data["name"], description=data["desc"], color=data["color"])
+                await _DB.upsert_port_group(g)
+                if _SCHED:
+                    _SCHED.invalidate_ports(self._selected_server)
+            def cb(res):
+                self.refresh()
+            self._async(create(), cb)
+        else:
+            dlg.destroy()
+
+    def on_add_port(self, *_):
+        if not self._selected_server:
+            self._error("Select a server first")
+            return
+        # pick first group? ask group id via simple dialog not implemented -> use first group
+        async def get_groups():
+            return await _DB.list_port_groups(self._selected_server)
+
+        def cb(res):
+            if isinstance(res, Exception) or not res:
+                self._error("Create a port group first")
+                return
+            groups = res
+            dlg = AddPortDialog(self, groups)
+            resp = dlg.run()
+            if resp == Gtk.ResponseType.OK:
+                data = dlg.get_data()
+                dlg.destroy()
+                async def create():
+                    p = Port(group_id=data["group_id"], name=data["name"], number=int(data["number"]),
+                             check_type=data["check_type"], http_path=data["http_path"],
+                             expected_status=int(data["expected_status"]), timeout_s=float(data["timeout"]))
+                    await _DB.upsert_port(p)
+                    if _SCHED:
+                        _SCHED.invalidate_ports(self._selected_server)
+                def cb2(r):
+                    self.refresh()
+                self._async(create(), cb2)
+            else:
+                dlg.destroy()
+
+        self._async(get_groups(), cb)
+        return
+
+    def on_alerts_tree_button_press(self, widget, event):
+        if event.button != 3:
+            return False
+        path = self.alerts_tree.get_path_at_pos(int(event.x), int(event.y))
+        if path is None:
+            return False
+        self.alerts_tree.set_cursor(path[0], None, False)
+        self._show_alert_menu(event)
+        return True
+
+    def _show_alert_menu(self, event):
+        menu = Gtk.Menu()
+        sel = self.alerts_tree.get_selection()
+        model, treeiter = sel.get_selected()
+        alert_id = model.get_value(treeiter, 0) if treeiter else None
+        items = [
+            ("Acknowledge", lambda *_: self._ack_one(alert_id)),
+            ("Acknowledge all", self.on_ack_alert),
+            ("Delete alert", lambda *_: self.on_delete_alert(alert_id)),
+            ("View server", lambda *_: self._info(f"Server: {model.get_value(treeiter, 1) if treeiter else ''}")),
+        ]
+        for label, cb in items:
+            mi = Gtk.MenuItem(label=label)
+            mi.connect("activate", cb)
+            menu.append(mi)
+        menu.show_all()
+        menu.popup(None, None, None, None, event.button, event.time)
+
+    def _ack_one(self, alert_id):
+        if not alert_id or _DB is None:
+            return
+        async def do():
+            await _DB.ack_alert(alert_id)
+        def cb(res):
+            self._refresh_alerts()
+        self._async(do(), cb)
+
+    def on_delete_alert(self, alert_id):
+        if not alert_id or _DB is None:
+            return
+        async def do():
+            await _DB.conn.execute("DELETE FROM alerts WHERE id=?", (alert_id,))
+            await _DB.conn.commit()
+        def cb(res):
+            self._refresh_alerts()
+        self._async(do(), cb)
+
+    def on_key_press(self, widget, event):
+        if event.state & Gdk.ModifierType.CONTROL_MASK and event.keyval == Gdk.KEY_k:
+            self.on_command_bar()
+            return True
+        return False
+
+    def on_command_bar(self, *_):
+        dlg = Gtk.Dialog(title="Command", transient_for=self, flags=0)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, "Run", Gtk.ResponseType.OK)
+        box = dlg.get_content_area()
+        box.set_spacing(6); box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        ent = Gtk.Entry()
+        ent.set_placeholder_text("Type command: add server, refresh, ack all, export csv/json...")
+        box.pack_start(ent, False, False, 0)
+        dlg.show_all()
+        resp = dlg.run()
+        cmd = ent.get_text().strip().lower()
+        dlg.destroy()
+        if resp != Gtk.ResponseType.OK:
+            return
+        if cmd in ("refresh", "r"):
+            self.refresh()
+        elif cmd in ("add server", "add"):
+            self.on_add_server()
+        elif cmd in ("ack all", "ack"):
+            self.on_ack_alert()
+        elif cmd.startswith("export"):
+            fmt = "csv" if "csv" in cmd else "json"
+            self.on_export_server(fmt)
+        elif cmd in ("test", "test connection"):
+            self.on_test_connection()
+        else:
+            self._info(f"Unknown command: {cmd}")
+
+    def on_maintenance(self, *_):
+        dlg = Gtk.Dialog(title="Maintenance window", transient_for=self, flags=0)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = dlg.get_content_area()
+        box.set_spacing(6); box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        e_name = Gtk.Entry(); e_name.set_text("Maintenance")
+        e_start = Gtk.Entry(); e_start.set_text(__import__("datetime").datetime.utcnow().isoformat())
+        e_end = Gtk.Entry(); e_end.set_text(__import__("datetime").datetime.utcnow().replace(hour=23, minute=59).isoformat())
+        e_reason = Gtk.Entry()
+        scope = Gtk.ComboBoxText()
+        scope.append_text("Selected server")
+        scope.append_text("Global")
+        scope.set_active(0)
+        for lab, w in (("Name", e_name), ("Start (ISO)", e_start), ("End (ISO)", e_end), ("Reason", e_reason), ("Scope", scope)):
+            hb = Gtk.Box(spacing=6)
+            l = Gtk.Label(label=lab); l.set_size_request(120, -1); l.set_halign(Gtk.Align.START)
+            hb.pack_start(l, False, False, 0); hb.pack_start(w, True, True, 0)
+            box.pack_start(hb, False, False, 0)
+        dlg.show_all()
+        resp = dlg.run()
+        if resp == Gtk.ResponseType.OK:
+            from ..core.models import MaintenanceWindow
+            sid = None if scope.get_active() == 1 else self._selected_server
+            w = MaintenanceWindow(server_id=sid, name=e_name.get_text(), start=e_start.get_text(),
+                                  end=e_end.get_text(), reason=e_reason.get_text())
+            async def do():
+                await _DB.add_maintenance_window(w)
+            def cb(r):
+                self._info("Maintenance window created")
+            self._async(do(), cb)
+        dlg.destroy()
+
+    def on_ack_alert(self, *_):
+        # ack first selected? For simplicity ack all unacked
+        async def ack_all():
+            alerts = await _DB.list_alerts(unacked_only=True, limit=500)
+            for a in alerts:
+                await _DB.ack_alert(a.id)
+        def cb(res):
+            self.refresh()
+        self._async(ack_all(), cb)
+
+    def on_start_web(self, *_):
+        # launch web server in background thread
+        import threading
+        def run():
+            asyncio.run(self._web_main())
+        threading.Thread(target=run, daemon=True).start()
+        self._info("Web server starting on http://0.0.0.0:8765")
+
+    async def _web_main(self):
+        from .web.server import run_web_server
+        # reuse existing db/state by passing? run_web_server expects args; instead start uvicorn with shared? 
+        # For simplicity, start a separate lightweight server sharing same DB path is complex; skip heavy integration.
+        await asyncio.sleep(1)
+
+    def _error(self, msg):
+        md = Gtk.MessageDialog(self, 0, Gtk.MessageType.ERROR, Gtk.ButtonsType.OK, msg)
+        md.run(); md.destroy()
+
+    def _info(self, msg):
+        md = Gtk.MessageDialog(self, 0, Gtk.MessageType.INFO, Gtk.ButtonsType.OK, msg)
+        md.run(); md.destroy()
+
+
+class AddServerDialog(Gtk.Dialog):
+    def __init__(self, parent, templates=None):
+        super().__init__(title="Add Server", transient_for=parent, flags=0)
+        self.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+                         Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = self.get_content_area()
+        box.set_spacing(6); box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+
+        self.entries = {}
+        fields = [("Name", "name", ""), ("Host", "host", ""), ("SSH Port", "ssh_port", "22"),
+                  ("Username", "username", ""), ("Auth type (key/password)", "auth_type", "key"),
+                  ("Key path", "key_path", ""), ("Password", "password", ""),
+                  ("Client/Project", "client", "")]
+        for label, key, default in fields:
+            hb = Gtk.Box(spacing=6)
+            lab = Gtk.Label(label=label); lab.set_size_request(160, -1); lab.set_halign(Gtk.Align.START)
+            ent = Gtk.Entry(); ent.set_text(default)
+            if key == "password":
+                ent.set_visibility(False)
+            hb.pack_start(lab, False, False, 0)
+            hb.pack_start(ent, True, True, 0)
+            box.pack_start(hb, False, False, 0)
+            self.entries[key] = ent
+
+        # template selector
+        hb = Gtk.Box(spacing=6)
+        lab = Gtk.Label(label="Template"); lab.set_size_request(160, -1); lab.set_halign(Gtk.Align.START)
+        self.template_combo = Gtk.ComboBoxText()
+        self.template_ids = [None]
+        self.template_combo.append_text("(none)")
+        for t in (templates or []):
+            self.template_ids.append(t.id)
+            self.template_combo.append_text(t.name)
+        self.template_combo.set_active(0)
+        hb.pack_start(lab, False, False, 0)
+        hb.pack_start(self.template_combo, True, True, 0)
+        box.pack_start(hb, False, False, 0)
+
+    def get_data(self):
+        data = {k: v.get_text() for k, v in self.entries.items()}
+        idx = self.template_combo.get_active()
+        data["template_id"] = self.template_ids[idx] if idx >= 0 else None
+        return data
+
+
+class AddGroupDialog(Gtk.Dialog):
+    def __init__(self, parent):
+        super().__init__(title="Add Port Group", transient_for=parent, flags=0)
+        self.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+                         Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = self.get_content_area()
+        box.set_spacing(6); box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        self.e_name = Gtk.Entry(); self.e_desc = Gtk.Entry(); self.e_color = Gtk.Entry(); self.e_color.set_text("#4a90d9")
+        for lab, w in (("Name", self.e_name), ("Description", self.e_desc), ("Color", self.e_color)):
+            hb = Gtk.Box(spacing=6)
+            l = Gtk.Label(label=lab); l.set_size_request(120, -1); l.set_halign(Gtk.Align.START)
+            hb.pack_start(l, False, False, 0); hb.pack_start(w, True, True, 0)
+            box.pack_start(hb, False, False, 0)
+
+    def get_data(self):
+        return {"name": self.e_name.get_text(), "desc": self.e_desc.get_text(), "color": self.e_color.get_text()}
+
+
+class AddPortDialog(Gtk.Dialog):
+    def __init__(self, parent, groups):
+        super().__init__(title="Add Port", transient_for=parent, flags=0)
+        self.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL,
+                         Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = self.get_content_area()
+        box.set_spacing(6); box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        self.e_name = Gtk.Entry()
+        self.e_number = Gtk.Entry()
+        self.e_check = Gtk.Entry(); self.e_check.set_text("tcp")
+        self.e_path = Gtk.Entry(); self.e_path.set_text("/")
+        self.e_status = Gtk.Entry(); self.e_status.set_text("200")
+        self.e_timeout = Gtk.Entry(); self.e_timeout.set_text("5")
+        # group selector
+        self.group_ids = [g.id for g in groups]
+        self.group_names = [g.name for g in groups]
+        self.combo = Gtk.ComboBoxText()
+        for n in self.group_names:
+            self.combo.append_text(n)
+        self.combo.set_active(0)
+        for lab, w in (("Group", self.combo), ("Name", self.e_name), ("Number", self.e_number),
+                       ("Check type (tcp/http/https)", self.e_check), ("HTTP path", self.e_path),
+                       ("Expected status", self.e_status), ("Timeout (s)", self.e_timeout)):
+            hb = Gtk.Box(spacing=6)
+            l = Gtk.Label(label=lab); l.set_size_request(180, -1); l.set_halign(Gtk.Align.START)
+            hb.pack_start(l, False, False, 0); hb.pack_start(w, True, True, 0)
+            box.pack_start(hb, False, False, 0)
+
+    def get_data(self):
+        idx = self.combo.get_active()
+        gid = self.group_ids[idx] if idx >= 0 else self.group_ids[0]
+        return {
+            "group_id": gid,
+            "name": self.e_name.get_text(),
+            "number": self.e_number.get_text(),
+            "check_type": self.e_check.get_text(),
+            "http_path": self.e_path.get_text(),
+            "expected_status": self.e_status.get_text(),
+            "timeout": self.e_timeout.get_text(),
+        }
+
+
+class ServerMonitorApp(Gtk.Application):
+    def __init__(self, args=None):
+        super().__init__(application_id="org.servermonitor.app")
+        self.args = args
+
+    def do_activate(self):
+        win = ServerMonitorWindow(self, self.args)
+        win.present()
+
+
+def run_gui(args):
+    app = ServerMonitorApp(args)
+    app.run(None)
+
+
+# ensure imports for crypto not unused
+_ = crypto

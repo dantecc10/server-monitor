@@ -1,0 +1,110 @@
+"""SSH connection manager built on paramiko."""
+
+from __future__ import annotations
+
+import socket
+import time
+from typing import Optional
+
+import paramiko
+
+from .models import Server
+
+
+class SSHConnection:
+    def __init__(self, server: Server, timeout: float = 10.0):
+        self.server = server
+        self.timeout = timeout
+        self.client: Optional[paramiko.SSHClient] = None
+        self.last_used = 0.0
+        self.locked = False
+
+    def connect(self) -> None:
+        if self.client is not None:
+            try:
+                self.client.get_transport().is_active()
+                return
+            except Exception:
+                self.close()
+        c = paramiko.SSHClient()
+        c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        kwargs = {
+            "hostname": self.server.host,
+            "port": self.server.ssh_port,
+            "username": self.server.username,
+            "timeout": self.timeout,
+            "banner_timeout": self.timeout,
+            "auth_timeout": self.timeout,
+        }
+        if self.server.auth_type.value == "key":
+            if self.server.key_path:
+                kwargs["key_filename"] = self.server.key_path
+        else:
+            kwargs["password"] = self.server.password
+        c.connect(**kwargs)
+        self.client = c
+        self.last_used = time.time()
+
+    def close(self) -> None:
+        if self.client is not None:
+            try:
+                self.client.close()
+            except Exception:
+                pass
+        self.client = None
+
+    def exec(self, command: str, timeout: Optional[float] = None) -> tuple[int, str, str]:
+        self.connect()
+        assert self.client is not None
+        t = timeout or self.timeout
+        stdin, stdout, stderr = self.client.exec_command(command, timeout=t)
+        # read with timeout handling
+        out = stdout.read().decode("utf-8", "replace")
+        err = stderr.read().decode("utf-8", "replace")
+        rc = stdout.channel.recv_exit_status()
+        self.last_used = time.time()
+        return rc, out, err
+
+    def is_alive(self) -> bool:
+        if self.client is None:
+            return False
+        try:
+            tr = self.client.get_transport()
+            return tr is not None and tr.is_active()
+        except Exception:
+            return False
+
+
+class SSHManager:
+    """Pool of SSH connections keyed by server id."""
+
+    def __init__(self, timeout: float = 10.0):
+        self.timeout = timeout
+        self._conns: dict[str, SSHConnection] = {}
+
+    def get(self, server: Server) -> SSHConnection:
+        c = self._conns.get(server.id)
+        if c is None or c.server.host != server.host or c.server.ssh_port != server.ssh_port:
+            c = SSHConnection(server, self.timeout)
+            self._conns[server.id] = c
+        else:
+            c.server = server
+        return c
+
+    def remove(self, server_id: str) -> None:
+        c = self._conns.pop(server_id, None)
+        if c:
+            c.close()
+
+    def close_all(self) -> None:
+        for c in self._conns.values():
+            c.close()
+        self._conns.clear()
+
+
+def tcp_reachable(host: str, port: int, timeout: float = 5.0) -> bool:
+    try:
+        with socket.create_connection((host, port), timeout=timeout):
+            return True
+    except Exception:
+        return False
