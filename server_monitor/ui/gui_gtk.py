@@ -1083,7 +1083,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 self.groups_store.append([g.id, g.name, g.color])
             self.ports2_store.clear()
             group_names = {g.id: g.name for g in groups}
-            wanted = self.port_filter.get_text() if hasattr(self, "port_filter") else "All"
+            wanted = self.port_filter.get_active_text() if hasattr(self, "port_filter") else "All"
             enabled_only = self.port_enabled_only.get_active() if hasattr(self, "port_enabled_only") else False
             for p in ports:
                 c = checks.get(p.id)

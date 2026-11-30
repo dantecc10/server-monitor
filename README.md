@@ -2,6 +2,8 @@
 
 Real-time multi-server monitoring panel in Python with GTK GUI, web dashboard, and Textual TUI.
 
+**[Documentación completa](docs/index.md)** · [API centralizada](docs/CENTRAL_API.md) · [Guía de usuario](docs/USER_GUIDE.md)
+
 Tribute to free software and its communities.
 
 ## License
