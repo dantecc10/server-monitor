@@ -50,8 +50,15 @@ python -m server_monitor --cosmic       # COSMIC-inspired UI
 ## Development
 
 ```bash
+pip install -r requirements-dev.txt
 python -m compileall server_monitor
+python -m pytest tests/ -q        # UI widget/accessibility audit (needs DISPLAY)
+python tests/visual_audit.py --baseline
+python tests/visual_audit.py --check
 ```
+
+UI audit covers dialog field presence, visibility/dimensions, accessibility
+tooltips, and theme rendering. Visual regression uses ImageMagick + Pillow.
 
 ## Contributing
 

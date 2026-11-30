@@ -1123,6 +1123,7 @@ class AddServerDialog(Gtk.Dialog):
             hb = Gtk.Box(spacing=6)
             lab = Gtk.Label(label=label); lab.set_size_request(160, -1); lab.set_halign(Gtk.Align.START)
             ent = Gtk.Entry(); ent.set_text(default)
+            ent.set_tooltip_text(label)
             if key == "password":
                 ent.set_visibility(False)
             hb.pack_start(lab, False, False, 0)
@@ -1161,6 +1162,7 @@ class AddGroupDialog(Gtk.Dialog):
         box.set_spacing(6); box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
         self.e_name = Gtk.Entry(); self.e_desc = Gtk.Entry(); self.e_color = Gtk.Entry(); self.e_color.set_text("#4a90d9")
         for lab, w in (("Name", self.e_name), ("Description", self.e_desc), ("Color", self.e_color)):
+            w.set_tooltip_text(lab)
             hb = Gtk.Box(spacing=6)
             l = Gtk.Label(label=lab); l.set_size_request(120, -1); l.set_halign(Gtk.Align.START)
             hb.pack_start(l, False, False, 0); hb.pack_start(w, True, True, 0)
@@ -1194,6 +1196,7 @@ class AddPortDialog(Gtk.Dialog):
         for lab, w in (("Group", self.combo), ("Name", self.e_name), ("Number", self.e_number),
                        ("Check type (tcp/http/https)", self.e_check), ("HTTP path", self.e_path),
                        ("Expected status", self.e_status), ("Timeout (s)", self.e_timeout)):
+            w.set_tooltip_text(lab)
             hb = Gtk.Box(spacing=6)
             l = Gtk.Label(label=lab); l.set_size_request(180, -1); l.set_halign(Gtk.Align.START)
             hb.pack_start(l, False, False, 0); hb.pack_start(w, True, True, 0)
