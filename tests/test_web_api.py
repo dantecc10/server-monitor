@@ -38,6 +38,39 @@ async def test_collab_api(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_sharing_permissions(tmp_path):
+    import server_monitor.config as config
+    old = config.DB_PATH
+    config.DB_PATH = tmp_path / "shares.db"
+    try:
+        db = Database(str(config.DB_PATH))
+        await db.connect()
+        state = StateStore(); ssh = SSHManager(); sched = Scheduler(db, state, ssh)
+        app = create_app(db, state, ssh, sched)
+        from server_monitor.core.models import Workspace, User
+        from server_monitor.core.auth import hash_password
+        w = Workspace(name="Team"); await db.add_workspace(w)
+        for name, role in (("owner", "owner"), ("admin", "admin"), ("viewer", "viewer")):
+            await db.add_user(User(username=name, password_hash=hash_password("pw"), role=role))
+        from fastapi.testclient import TestClient
+        with TestClient(app) as c:
+            tokens = {}
+            for name in ("owner", "admin", "viewer"):
+                tokens[name] = c.post("/api/auth/login", json={"username": name, "password": "pw"}).json()["token"]
+            h = lambda n: {"Authorization": f"Bearer {tokens[n]}"}
+            users = {u["username"]: u["id"] for u in c.get("/api/users", headers=h("owner")).json()}
+
+            assert c.post(f"/api/workspaces/{w.id}/share", json={"user_id": users["viewer"], "role": "viewer"}, headers=h("owner")).status_code == 200
+            assert c.post(f"/api/workspaces/{w.id}/share", json={"user_id": users["viewer"], "role": "admin"}, headers=h("viewer")).status_code == 403
+            assert c.get(f"/api/workspaces/{w.id}/shares").json()["shares"][0]["role"] == "viewer"
+            assert c.delete(f"/api/workspaces/{w.id}/shares/{users['viewer']}", headers=h("admin")).status_code == 200
+            assert c.get("/api/me/can", params={"action": "manage_users"}, headers=h("viewer")).json()["allowed"] is False
+        sched.stop(); ssh.close_all(); await db.close()
+    finally:
+        config.DB_PATH = old
+
+
+@pytest.mark.asyncio
 async def test_sync_endpoints(tmp_path):
     import server_monitor.config as config
     old = config.DB_PATH

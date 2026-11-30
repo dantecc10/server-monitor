@@ -1014,6 +1014,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self.refresh_workspaces()
             self.refresh_history()
             self.refresh_team()
+            self.refresh_share_users()
 
         self._async(fetch(), cb)
         return True
@@ -2157,6 +2158,21 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             btnbox.pack_start(b, False, False, 0)
         box.pack_start(btnbox, False, False, 0)
 
+        sharebox = Gtk.Box(spacing=6)
+        self.share_user_combo = Gtk.ComboBoxText()
+        self.share_role_combo = Gtk.ComboBoxText()
+        self.share_role_combo.append_text("viewer"); self.share_role_combo.append_text("admin")
+        self.share_role_combo.set_active(0)
+        gw = Gtk.Button(label="Grant workspace"); gw.connect("clicked", lambda *_: self.on_share_workspace(True))
+        rw = Gtk.Button(label="Revoke workspace"); rw.connect("clicked", lambda *_: self.on_share_workspace(False))
+        gh = Gtk.Button(label="Grant host"); gh.connect("clicked", lambda *_: self.on_share_host(True))
+        rh = Gtk.Button(label="Revoke host"); rh.connect("clicked", lambda *_: self.on_share_host(False))
+        au = Gtk.Button(label="Add local user"); au.connect("clicked", self.on_add_local_user)
+        for w in (Gtk.Label(label="Share"), self.share_user_combo, self.share_role_combo, gw, rw, gh, rh, au):
+            sharebox.pack_start(w, False, False, 0)
+        box.pack_start(sharebox, False, False, 0)
+        GLib.idle_add(self.refresh_share_users)
+
         self.team_status = Gtk.Label(label="WS: disconnected")
         self.team_status.set_halign(Gtk.Align.START)
         box.pack_start(self.team_status, False, False, 0)
@@ -2216,6 +2232,77 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self.local_session_id = None
             self.refresh_team()
         self._async(do(), cb)
+
+    def refresh_share_users(self):
+        if _DB is None or not hasattr(self, "share_user_combo"):
+            return
+        async def fetch(): return await _DB.list_users()
+        def cb(res):
+            if isinstance(res, Exception) or res is None: return
+            active = self.share_user_combo.get_active_id()
+            self.share_user_combo.remove_all()
+            for u in res:
+                self.share_user_combo.append(u.id, f"{u.username} ({u.role})")
+            if active:
+                self.share_user_combo.set_active_id(active)
+            elif res:
+                self.share_user_combo.set_active(0)
+        self._async(fetch(), cb)
+
+    def _share_params(self):
+        uid = self.share_user_combo.get_active_id()
+        role = "admin" if self.share_role_combo.get_active() == 1 else "viewer"
+        return uid, role
+
+    def on_share_workspace(self, grant):
+        wid = self._current_workspace_id()
+        uid, role = self._share_params()
+        if not wid or not uid or _DB is None:
+            self._error("Select workspace and user"); return
+        async def do():
+            if grant:
+                await _DB.grant_workspace(wid, uid, role)
+            else:
+                await _DB.revoke_workspace(wid, uid)
+        def cb(r): self._info("Workspace share updated")
+        self._async(do(), cb)
+
+    def on_share_host(self, grant):
+        sid = self._selected_server
+        uid, role = self._share_params()
+        if not sid or not uid or _DB is None:
+            self._error("Select server and user"); return
+        async def do():
+            if grant:
+                await _DB.grant_host(sid, uid, role)
+            else:
+                await _DB.revoke_host(sid, uid)
+        def cb(r): self._info("Host share updated")
+        self._async(do(), cb)
+
+    def on_add_local_user(self, *_):
+        dlg = Gtk.Dialog(title="Add local user", transient_for=self, flags=0)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = dlg.get_content_area(); box.set_spacing(6); box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        e_user = Gtk.Entry(); e_pass = Gtk.Entry(); e_pass.set_visibility(False)
+        role = Gtk.ComboBoxText(); role.append_text("viewer"); role.append_text("admin"); role.append_text("owner"); role.set_active(0)
+        for lab, w in (("Username", e_user), ("Password", e_pass), ("Role", role)):
+            hb = Gtk.Box(spacing=6); l = Gtk.Label(label=lab); l.set_size_request(100, -1); l.set_halign(Gtk.Align.START)
+            hb.pack_start(l, False, False, 0); hb.pack_start(w, True, True, 0); box.pack_start(hb, False, False, 0)
+        dlg.show_all(); resp = dlg.run()
+        if resp == Gtk.ResponseType.OK:
+            from ..core.models import User
+            from ..core.auth import hash_password
+            u = User(username=e_user.get_text(), password_hash=hash_password(e_pass.get_text()),
+                     role=["viewer", "admin", "owner"][max(0, role.get_active())])
+            dlg.destroy()
+            async def do(): await _DB.add_user(u)
+            def cb(r):
+                self.refresh_share_users()
+                if isinstance(r, Exception): self._error(str(r))
+            self._async(do(), cb)
+        else:
+            dlg.destroy()
 
     def on_team_status(self, status):
         GLib.idle_add(lambda: self.team_status.set_text(f"WS: {status}"))

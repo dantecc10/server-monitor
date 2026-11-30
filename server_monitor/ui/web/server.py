@@ -18,16 +18,21 @@ from ...core.auth import hash_password, verify_password, can
 
 def create_app(db, state, ssh, sched):
     app = FastAPI(title="Server Monitor")
-    tokens: dict[str, str] = {}  # token -> user id
+    import time
+    tokens: dict[str, tuple[str, float]] = {}  # token -> (user id, expires)
     team_connections: dict[str, set[WebSocket]] = {}
 
-    def current_user(authorization: str | None = None):
+    async def current_user(authorization: str | None = None):
         if not authorization:
             return None
-        uid = tokens.get(authorization.replace("Bearer ", "").strip())
-        if not uid:
+        entry = tokens.get(authorization.replace("Bearer ", "").strip())
+        if not entry or entry[1] < time.time():
             return None
-        return uid
+        uid = entry[0]
+        for u in await db.list_users():
+            if u.id == uid:
+                return u
+        return None
     static_dir = Path(__file__).parent / "static"
     static_dir.mkdir(parents=True, exist_ok=True)
     if static_dir.exists():
@@ -48,7 +53,7 @@ def create_app(db, state, ssh, sched):
             raise HTTPException(400, "invalid user")
         if not payload.get("password"):
             raise HTTPException(400, "password required")
-        u = User(id=uuid.uuid4().hex[:12], username=username,
+        u = User(id=uuid.uuid4().hex[:12], username=username, email=payload.get("email", ""),
                  password_hash=hash_password(payload["password"]),
                  role=payload.get("role", "viewer"))
         await db.add_user(u)
@@ -60,17 +65,65 @@ def create_app(db, state, ssh, sched):
         if not u or not verify_password(payload.get("password", ""), u.password_hash):
             raise HTTPException(401, "invalid credentials")
         import secrets
+        from ...config import load_json_config
         token = secrets.token_hex(16)
-        tokens[token] = u.id
-        return {"token": token, "user": u.to_dict()}
+        ttl = int(load_json_config().get("token_ttl_seconds", 86400))
+        tokens[token] = (u.id, time.time() + ttl)
+        return {"token": token, "expires_in": ttl, "user": u.to_dict()}
+
+    @app.post("/api/auth/logout")
+    async def logout(authorization: str | None = Header(None)):
+        if authorization:
+            tokens.pop(authorization.replace("Bearer ", "").strip(), None)
+        return {"ok": True}
 
     @app.get("/api/users")
     async def users(authorization: str | None = Header(None)):
-        uid = current_user(authorization)
-        user = next((u for u in await db.list_users() if u.id == uid), None)
+        user = await current_user(authorization)
         if not user or not can(user.role, "manage_users"):
             raise HTTPException(403, "forbidden")
         return [u.to_dict() for u in await db.list_users()]
+
+    def _require_manager(user):
+        if not user or not can(user.role, "manage_workspaces"):
+            raise HTTPException(403, "forbidden")
+
+    @app.post("/api/workspaces/{wid}/share")
+    async def share_workspace(wid: str, payload: dict, authorization: str | None = Header(None)):
+        _require_manager(await current_user(authorization))
+        await db.grant_workspace(wid, payload.get("user_id", ""), payload.get("role", "viewer"))
+        return {"ok": True}
+
+    @app.get("/api/workspaces/{wid}/shares")
+    async def workspace_shares(wid: str):
+        return {"shares": await db.workspace_shares(wid)}
+
+    @app.delete("/api/workspaces/{wid}/shares/{user_id}")
+    async def revoke_workspace_share(wid: str, user_id: str, authorization: str | None = Header(None)):
+        _require_manager(await current_user(authorization))
+        await db.revoke_workspace(wid, user_id)
+        return {"ok": True}
+
+    @app.post("/api/servers/{sid}/share")
+    async def share_host(sid: str, payload: dict, authorization: str | None = Header(None)):
+        _require_manager(await current_user(authorization))
+        await db.grant_host(sid, payload.get("user_id", ""), payload.get("role", "viewer"))
+        return {"ok": True}
+
+    @app.get("/api/servers/{sid}/shares")
+    async def host_shares(sid: str):
+        return {"shares": await db.host_shares(sid)}
+
+    @app.delete("/api/servers/{sid}/shares/{user_id}")
+    async def revoke_host_share(sid: str, user_id: str, authorization: str | None = Header(None)):
+        _require_manager(await current_user(authorization))
+        await db.revoke_host(sid, user_id)
+        return {"ok": True}
+
+    @app.get("/api/me/can")
+    async def me_can(action: str, authorization: str | None = Header(None)):
+        user = await current_user(authorization)
+        return {"allowed": bool(user and can(user.role, action))}
 
     @app.get("/api/workspaces")
     async def list_ws():

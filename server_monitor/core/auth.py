@@ -27,7 +27,7 @@ def verify_password(password: str, stored: str) -> bool:
 def can(role: str, action: str) -> bool:
     if action in ("view",):
         return role in ROLES
-    if action in ("edit", "terminal", "snippets"):
+    if action in ("edit", "terminal", "snippets", "share", "manage_workspaces"):
         return role in ("owner", "admin")
     if action in ("manage_users", "manage_workspaces", "delete"):
         return role == "owner"

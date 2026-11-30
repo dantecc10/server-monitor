@@ -126,6 +126,7 @@ CREATE TABLE IF NOT EXISTS command_history (
 CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
+    email TEXT NOT NULL DEFAULT '',
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'viewer',
     created_at TEXT NOT NULL
@@ -138,6 +139,22 @@ CREATE TABLE IF NOT EXISTS workspaces (
     owner_id TEXT NOT NULL DEFAULT '',
     layout_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspace_shares (
+    workspace_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'viewer',
+    PRIMARY KEY (workspace_id, user_id),
+    FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+
+CREATE TABLE IF NOT EXISTS host_shares (
+    server_id TEXT NOT NULL,
+    user_id TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'viewer',
+    PRIMARY KEY (server_id, user_id),
+    FOREIGN KEY(server_id) REFERENCES servers(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS sessions (
@@ -222,7 +239,8 @@ class Database:
         # migrations
         for col, ddl in (("client", "ALTER TABLE servers ADD COLUMN client TEXT NOT NULL DEFAULT ''"),
                          ("inventory", "ALTER TABLE servers ADD COLUMN inventory TEXT NOT NULL DEFAULT ''"),
-                         ("jump_host", "ALTER TABLE servers ADD COLUMN jump_host TEXT NOT NULL DEFAULT ''")):
+                         ("jump_host", "ALTER TABLE servers ADD COLUMN jump_host TEXT NOT NULL DEFAULT ''"),
+                         ("email", "ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")):
             try:
                 await self._conn.execute(ddl)
             except Exception:
@@ -388,24 +406,24 @@ class Database:
     # ---------- users / workspaces (offline collaboration groundwork) ----------
     async def add_user(self, u: User) -> None:
         await self.conn.execute(
-            "INSERT INTO users (id,username,password_hash,role,created_at) VALUES (?,?,?,?,?)",
-            (u.id, u.username, u.password_hash, u.role, u.created_at),
+            "INSERT INTO users (id,username,email,password_hash,role,created_at) VALUES (?,?,?,?,?,?)",
+            (u.id, u.username, u.email, u.password_hash, u.role, u.created_at),
         )
         await self.conn.commit()
 
     async def get_user(self, username: str) -> User | None:
-        cur = await self.conn.execute("SELECT * FROM users WHERE username=?", (username,))
+        cur = await self.conn.execute("SELECT * FROM users WHERE username=? OR email=?", (username, username))
         r = await cur.fetchone()
         if not r:
             return None
-        return User(id=r["id"], username=r["username"], password_hash=r["password_hash"],
-                    role=r["role"], created_at=r["created_at"])
+        return User(id=r["id"], username=r["username"], email=(r["email"] if "email" in r.keys() else ""),
+                    password_hash=r["password_hash"], role=r["role"], created_at=r["created_at"])
 
     async def list_users(self) -> list[User]:
         cur = await self.conn.execute("SELECT * FROM users ORDER BY username")
         rows = await cur.fetchall()
-        return [User(id=r["id"], username=r["username"], password_hash=r["password_hash"],
-                     role=r["role"], created_at=r["created_at"]) for r in rows]
+        return [User(id=r["id"], username=r["username"], email=(r["email"] if "email" in r.keys() else ""),
+                     password_hash=r["password_hash"], role=r["role"], created_at=r["created_at"]) for r in rows]
 
     async def delete_user(self, uid: str) -> None:
         await self.conn.execute("DELETE FROM users WHERE id=?", (uid,))
@@ -438,6 +456,37 @@ class Database:
         cur = await self.conn.execute("SELECT server_id FROM workspace_servers WHERE workspace_id=?", (wid,))
         rows = await cur.fetchall()
         return [r["server_id"] for r in rows]
+
+    # ---------- sharing ----------
+    async def grant_workspace(self, wid: str, user_id: str, role: str) -> None:
+        await self.conn.execute(
+            "INSERT INTO workspace_shares (workspace_id,user_id,role) VALUES (?,?,?) "
+            "ON CONFLICT(workspace_id,user_id) DO UPDATE SET role=excluded.role",
+            (wid, user_id, role))
+        await self.conn.commit()
+
+    async def revoke_workspace(self, wid: str, user_id: str) -> None:
+        await self.conn.execute("DELETE FROM workspace_shares WHERE workspace_id=? AND user_id=?", (wid, user_id))
+        await self.conn.commit()
+
+    async def workspace_shares(self, wid: str) -> list[dict]:
+        cur = await self.conn.execute("SELECT user_id,role FROM workspace_shares WHERE workspace_id=?", (wid,))
+        return [{"user_id": r["user_id"], "role": r["role"]} for r in await cur.fetchall()]
+
+    async def grant_host(self, server_id: str, user_id: str, role: str) -> None:
+        await self.conn.execute(
+            "INSERT INTO host_shares (server_id,user_id,role) VALUES (?,?,?) "
+            "ON CONFLICT(server_id,user_id) DO UPDATE SET role=excluded.role",
+            (server_id, user_id, role))
+        await self.conn.commit()
+
+    async def revoke_host(self, server_id: str, user_id: str) -> None:
+        await self.conn.execute("DELETE FROM host_shares WHERE server_id=? AND user_id=?", (server_id, user_id))
+        await self.conn.commit()
+
+    async def host_shares(self, server_id: str) -> list[dict]:
+        cur = await self.conn.execute("SELECT user_id,role FROM host_shares WHERE server_id=?", (server_id,))
+        return [{"user_id": r["user_id"], "role": r["role"]} for r in await cur.fetchall()]
 
     # ---------- teams sessions / presence ----------
     async def create_session(self, wid: str, user_id: str = "", view: str = "dashboard", server_id: str = "") -> dict:
