@@ -7,3 +7,9 @@ data/
 *.db-*
 /tmp/
 .env
+build/
+dist/
+AppDir/
+appimagetool-x86_64.AppImage
+ServerMonitor-*.AppImage
+checksums.txt

@@ -59,6 +59,21 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). This project follows the [Code of Conduc
 
 See [CHANGELOG.md](CHANGELOG.md).
 
+## AppImage build
+
+```bash
+bash packaging/appimage/build.sh
+```
+
+Produces `ServerMonitor-x86_64.AppImage` (~160 MB) and `checksums.txt`. Requires
+`curl`, `libgtk-3-0`, `gir1.2-gtk-3.0`, `libfuse2`, and PyInstaller. Validated
+locally: the AppImage starts and serves `--help`/`--headless` correctly.
+
+The GitHub Actions workflow `.github/workflows/release.yml` automates this on tags.
+
+> Note: AppImages require FUSE on the host. In restricted environments, extract
+> with `--appimage-extract`.
+
 ## Troubleshooting
 
 ### Notifications keep playing after closing the app

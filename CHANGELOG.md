@@ -16,7 +16,11 @@
 - Non-blocking GUI updates.
 - Batch DB inserts for performance.
 
+### Added
+- Working AppImage build script and GitHub Actions workflow (validated locally, 160 MB).
+
 ### Fixed
+- AppImage entry point and runtime hooks (setuptools/pkg_resources).
 - Database locking and SSH timeouts.
 - Sound playback (ffplay for Ogg).
 - Orphaned notification sound processes: rate limiting, single sound process, atexit cleanup.
