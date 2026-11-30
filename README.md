@@ -59,6 +59,18 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). This project follows the [Code of Conduc
 
 See [CHANGELOG.md](CHANGELOG.md).
 
+## Troubleshooting
+
+### Notifications keep playing after closing the app
+A stale sound player may remain. Check and kill it:
+
+```bash
+ps aux | grep ffplay
+pkill -f ffplay
+```
+
+The app now rate-limits notifications, keeps only one sound process, and terminates it at exit.
+
 ## Roadmap
 
 See `~/.opencode/plan/server-monitor.md` (local) for the full roadmap, including native COSMIC DE and GNOME editions as a tribute to free software.

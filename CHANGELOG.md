@@ -19,3 +19,8 @@
 ### Fixed
 - Database locking and SSH timeouts.
 - Sound playback (ffplay for Ogg).
+- Orphaned notification sound processes: rate limiting, single sound process, atexit cleanup.
+
+### Known issues
+- `ffplay` is preferred for Ogg sounds; ensure `ffmpeg` is installed.
+- Kill any stale `ffplay` process if notifications persist after closing the app.

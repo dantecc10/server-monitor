@@ -48,6 +48,7 @@ class Scheduler:
         for t in self._tasks.values():
             t.cancel()
         self._tasks.clear()
+        self.alerts.close()
 
     def start_server(self, server: Server) -> None:
         if server.id in self._tasks:

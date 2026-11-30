@@ -19,6 +19,25 @@ class AlertManager:
         self.db = db
         self.cooldown_s = cooldown_s
         self._last: dict[str, float] = {}
+        self._sound_proc = None
+        self._last_notify = 0.0
+        self._min_notify_interval = 3.0
+        import atexit
+        atexit.register(self.close)
+
+    def close(self) -> None:
+        """Stop any spawned sound process (called at shutdown)."""
+        if self._sound_proc is not None:
+            try:
+                if self._sound_proc.poll() is None:
+                    self._sound_proc.terminate()
+                    try:
+                        self._sound_proc.wait(timeout=2)
+                    except Exception:
+                        self._sound_proc.kill()
+            except Exception:
+                pass
+            self._sound_proc = None
 
     def _cooldown_ok(self, key: str) -> bool:
         now = time.time()
@@ -177,6 +196,11 @@ class AlertManager:
         return out
 
     def _notify(self, a: Alert) -> None:
+        # global rate limit so a burst of alerts cannot spam sound/notifications
+        now = time.time()
+        if now - self._last_notify < self._min_notify_interval:
+            return
+        self._last_notify = now
         # desktop notification + sound (best-effort)
         try:
             subprocess.Popen(["notify-send", "-u",
@@ -203,14 +227,21 @@ class AlertManager:
         except Exception:
             pass
         sound = SOUND_CRIT if a.severity == Severity.CRIT else SOUND_WARN
+        # stop any previous sound before starting a new one
+        if self._sound_proc is not None and self._sound_proc.poll() is None:
+            try:
+                self._sound_proc.terminate()
+            except Exception:
+                pass
+        self.close()
         try:
             import os
             if os.path.exists(sound):
-                # prefer players that understand Ogg Vorbis; aplay cannot
                 for cmd in (["ffplay", "-nodisp", "-autoexit", "-loglevel", "quiet", sound],
                             ["paplay", sound]):
                     try:
-                        subprocess.Popen(cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                        self._sound_proc = subprocess.Popen(
+                            cmd, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
                         break
                     except FileNotFoundError:
                         continue
