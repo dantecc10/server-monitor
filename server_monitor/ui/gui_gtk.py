@@ -1855,13 +1855,15 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             menu.popup(None, None, None, None, button, time)
         self._async(fetch(), cb)
 
-    def _select_server(self, sid):
+    def _select_server(self, sid, broadcast=True):
         for row in self.server_list.get_children():
             if getattr(row, "_server_id", None) == sid:
                 self.server_list.select_row(row)
                 break
         self._selected_server = sid
         self._refresh_selected()
+        if broadcast:
+            self.broadcast_view()
 
     def on_ack_alert_server(self, sid):
         async def do():
@@ -2256,9 +2258,13 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         leave = Gtk.Button(label="Leave"); leave.connect("clicked", self.on_leave_team)
         export = Gtk.Button(label="Export encrypted"); export.connect("clicked", self.on_export_workspace)
         importb = Gtk.Button(label="Import encrypted"); importb.connect("clicked", self.on_import_workspace)
+        from ..config import load_json_config
+        self.follow_toggle = Gtk.CheckButton(label="Follow leader")
+        self.follow_toggle.set_active(bool(load_json_config().get("team_follow", False)))
+        self.follow_toggle.connect("toggled", self.on_follow_toggled)
         connect = Gtk.Button(label="Connect WS"); connect.connect("clicked", self.on_team_connect)
         disconnect = Gtk.Button(label="Disconnect WS"); disconnect.connect("clicked", self.on_team_disconnect)
-        for b in (join, leave, export, importb, connect, disconnect):
+        for b in (join, leave, export, importb, self.follow_toggle, connect, disconnect):
             btnbox.pack_start(b, False, False, 0)
         box.pack_start(btnbox, False, False, 0)
 
@@ -2515,6 +2521,12 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         else:
             dlg.destroy()
 
+    def on_follow_toggled(self, button, *_):
+        from ..config import load_json_config, save_json_config
+        cfg = load_json_config()
+        cfg["team_follow"] = bool(button.get_active())
+        save_json_config(cfg)
+
     def on_team_status(self, status):
         GLib.idle_add(lambda: self.team_status.set_text(f"WS: {status}"))
 
@@ -2533,6 +2545,11 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             if event.get("type") == "presence":
                 self.refresh_team()
                 self._update_viewer_badges(event.get("sessions", []))
+                change = event.get("event", {})
+                if getattr(self, "follow_toggle", None) and self.follow_toggle.get_active():
+                    remote_server = change.get("server_id")
+                    if remote_server and remote_server != self._selected_server:
+                        self._select_server(remote_server, broadcast=False)
             if event.get("type") == "layout":
                 self.apply_remote_layout(event.get("layout", {}))
         GLib.idle_add(apply_event)
