@@ -373,6 +373,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             ("Retention days", "retention_days", str(cfg.get("retention_days", 14))),
             ("Webhook URLs (comma)", "webhook_urls", str(cfg.get("webhook_urls", ""))),
             ("Theme (dark/light/high-contrast)", "theme", str(cfg.get("theme", "dark"))),
+            ("PagerDuty integration key", "pagerduty_key", str(cfg.get("pagerduty_key", ""))),
             ("SLO target %", "slo_target", str(cfg.get("slo_target", 99.0))),
             ("SLO window (hours)", "slo_window_hours", str(cfg.get("slo_window_hours", 24))),
             ("Font size (px)", "font_size", str(cfg.get("font_size", 11))),

@@ -123,6 +123,34 @@ class AlertManager:
         except Exception:
             pass
 
+        # Capacity prediction (memory) - linear extrapolation
+        try:
+            samples = await self.db.recent_metrics(server_id, 60)
+            if len(samples) >= 5:
+                recent = samples[-10:]
+                n = len(recent)
+                xs = list(range(n))
+                for field, label, target in (("mem_percent", "Memory", 100.0), ("cpu_percent", "CPU", 100.0)):
+                    ys = [getattr(s, field) for s in recent]
+                    mx = sum(xs) / n
+                    my = sum(ys) / n
+                    num = sum((x - mx) * (y - my) for x, y in zip(xs, ys))
+                    den = sum((x - mx) ** 2 for x in xs) or 1.0
+                    slope = num / den
+                    if slope > 0.1:
+                        current = getattr(m, field)
+                        remaining = target - current
+                        samples_to_full = remaining / slope if slope > 0 else float("inf")
+                        days = (samples_to_full * 5.0) / 86400.0
+                        if days < 7 and current > 60:
+                            key = f"{server_id}:capacity_{field}"
+                            if self._cooldown_ok(key):
+                                a = Alert(server_id=server_id, severity=Severity.WARN, kind="capacity",
+                                          message=f"{label} predicted exhausted in ~{days:.1f} days (current {current:.1f}%)")
+                                await self.db.add_alert(a); out.append(a); self._notify(a)
+        except Exception:
+            pass
+
         # SLO: simple availability check for ports handled separately
 
         # Anomaly detection (z-score) for CPU/MEM
@@ -224,6 +252,28 @@ class AlertManager:
                         requests.post(url, json=payload, timeout=5)
                     except Exception:
                         pass
+        except Exception:
+            pass
+        # PagerDuty Events API v2
+        try:
+            from ..config import load_json_config
+            cfg = load_json_config()
+            pd_key = cfg.get("pagerduty_key", "")
+            if pd_key:
+                import requests
+                severity = "critical" if a.severity == Severity.CRIT else "warning"
+                payload = {
+                    "routing_key": pd_key,
+                    "event_action": "trigger",
+                    "dedup_key": f"server-monitor-{a.server_id}-{a.kind}-{a.port_id or ''}",
+                    "payload": {
+                        "summary": a.message,
+                        "source": a.server_id,
+                        "severity": severity,
+                        "custom_details": {"kind": a.kind, "severity": a.severity.value},
+                    },
+                }
+                requests.post("https://events.pagerduty.com/v2/enqueue", json=payload, timeout=10)
         except Exception:
             pass
         sound = SOUND_CRIT if a.severity == Severity.CRIT else SOUND_WARN
