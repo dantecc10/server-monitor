@@ -294,12 +294,17 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         v.set_markup(f"<span size='x-large' weight='bold'>{value}</span>")
         bar = Gtk.ProgressBar()
         bar.set_fraction(0.0)
+        detail = Gtk.Label(label="")
+        detail.get_style_context().add_class("subtitle")
+        detail.set_halign(Gtk.Align.START)
         box.pack_start(t, False, False, 0)
         box.pack_start(v, False, False, 0)
         box.pack_start(bar, False, False, 0)
+        box.pack_start(detail, False, False, 0)
         # store refs
         box._value_label = v
         box._bar = bar
+        box._detail_label = detail
         return box
 
     def _build_servers_tab(self):
@@ -415,6 +420,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             ("Terminal theme (Dracula/Nord/Solarized Dark/Gruvbox/One Dark)", "terminal_theme", str(cfg.get("terminal_theme", "Dracula"))),
             ("SSH keepalive interval (s)", "ssh_keepalive_interval", str(cfg.get("ssh_keepalive_interval", 60))),
             ("SSH keepalive count", "ssh_keepalive_count", str(cfg.get("ssh_keepalive_count", 3))),
+            ("Default port profile (minimal/standard/all)", "default_port_profile", str(cfg.get("default_port_profile", "minimal"))),
             ("Reports enabled (true/false)", "report_enabled", str(cfg.get("report_enabled", False))),
             ("Report interval (hours)", "report_interval_hours", str(cfg.get("report_interval_hours", 24))),
             ("Report webhook URLs (comma)", "report_webhook_urls", str(cfg.get("report_webhook_urls", ""))),
@@ -863,10 +869,14 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 return
             m, ports, groups, checks, hist = res
             if m is not None:
-                self._set_card(self.card_cpu, f"{m.cpu_percent:.1f} %", m.cpu_percent / 100.0)
-                self._set_card(self.card_mem, f"{m.mem_percent:.1f} %", m.mem_percent / 100.0)
-                self._set_card(self.card_disk, f"{m.disk_percent:.1f} %", m.disk_percent / 100.0)
-                self._set_card(self.card_load, f"{m.load1:.2f}", min(m.load1 / 8.0, 1.0))
+                self._set_card(self.card_cpu, f"{m.cpu_percent:.1f} %", m.cpu_percent / 100.0,
+                               f"{m.proc_count} processes")
+                self._set_card(self.card_mem, f"{m.mem_percent:.1f} %", m.mem_percent / 100.0,
+                               f"{m.mem_used_b / 1073741824:.1f} / {m.mem_total_b / 1073741824:.1f} GB")
+                self._set_card(self.card_disk, f"{m.disk_percent:.1f} %", m.disk_percent / 100.0,
+                               f"{m.disk_used_b / 1073741824:.1f} / {m.disk_total_b / 1073741824:.1f} GB")
+                self._set_card(self.card_load, f"{m.load1:.2f}", min(m.load1 / 8.0, 1.0),
+                               f"5m {m.load5:.2f} · 15m {m.load15:.2f}")
             self.dash_title.set_text(f"Dashboard — {sid}")
             if HAS_MPL and hist:
                 self._plot_history(hist)
@@ -889,7 +899,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
 
         self._async(fetch(), cb)
 
-    def _set_card(self, card, value, frac):
+    def _set_card(self, card, value, frac, detail=""):
         frac = max(0.0, min(1.0, frac))
         if frac >= 0.9:
             color = "#ef4444"
@@ -902,6 +912,8 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             sem = "🟢"
         card._value_label.set_markup(
             f"<span size='x-large' weight='bold' foreground='{color}'>{sem} {value}</span>")
+        if hasattr(card, "_detail_label"):
+            card._detail_label.set_text(detail)
         card._bar.set_fraction(frac)
         # color bar via CSS class
         ctx = card._bar.get_style_context()
@@ -1161,11 +1173,14 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 g = PortGroup(server_id=s.id, name="System", description="Default system ports", is_system=True)
                 await _DB.upsert_port_group(g)
                 ports_to_add = []
-                for pd in DEFAULT_SYSTEM_PORTS:
+                from ..config import load_json_config, ports_for_profile
+                profile = load_json_config().get("default_port_profile", "minimal")
+                for pd in ports_for_profile(profile):
                     ports_to_add.append(Port(group_id=g.id, name=pd["name"], number=pd["number"],
                              check_type=pd.get("check_type", "tcp"),
                              http_path=pd.get("http_path", "/"),
-                             expected_status=pd.get("expected_status", 200)))
+                             expected_status=pd.get("expected_status", 200),
+                             enabled=pd.get("enabled", True)))
                 await _DB.upsert_ports(ports_to_add)
             if _SCHED:
                 _SCHED.start_server(s)
@@ -1692,7 +1707,7 @@ class AddServerDialog(Gtk.Dialog):
 
         self.entries = {}
         fields = [("Name", "name", ""), ("Host", "host", ""), ("SSH Port", "ssh_port", "22"),
-                  ("Username", "username", ""), ("Auth type (key/password)", "auth_type", "key"),
+                  ("Username", "username", ""),
                   ("Key path", "key_path", ""), ("Password", "password", ""),
                   ("Client/Project", "client", "")]
         for label, key, default in fields:
@@ -1706,6 +1721,16 @@ class AddServerDialog(Gtk.Dialog):
             hb.pack_start(ent, True, True, 0)
             box.pack_start(hb, False, False, 0)
             self.entries[key] = ent
+
+        # auth type selector
+        hb = Gtk.Box(spacing=6)
+        lab = Gtk.Label(label="Auth type"); lab.set_size_request(160, -1); lab.set_halign(Gtk.Align.START)
+        self.auth_combo = Gtk.ComboBoxText()
+        self.auth_combo.append_text("key"); self.auth_combo.append_text("password")
+        self.auth_combo.set_active(0)
+        hb.pack_start(lab, False, False, 0)
+        hb.pack_start(self.auth_combo, True, True, 0)
+        box.pack_start(hb, False, False, 0)
 
         # template selector
         hb = Gtk.Box(spacing=6)
@@ -1724,6 +1749,7 @@ class AddServerDialog(Gtk.Dialog):
 
     def get_data(self):
         data = {k: v.get_text() for k, v in self.entries.items()}
+        data["auth_type"] = "key" if self.auth_combo.get_active() == 0 else "password"
         idx = self.template_combo.get_active()
         data["template_id"] = self.template_ids[idx] if idx >= 0 else None
         return data

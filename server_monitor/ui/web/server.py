@@ -11,7 +11,7 @@ from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 
-from ...config import DEFAULT_SYSTEM_PORTS
+from ...config import DEFAULT_SYSTEM_PORTS, load_json_config, ports_for_profile
 from ...core.models import Server, PortGroup, Port, AuthType, MaintenanceWindow, ServerTemplate, Snippet
 
 
@@ -49,11 +49,13 @@ def create_app(db, state, ssh, sched):
         g = PortGroup(server_id=s.id, name="System", description="Default system ports", is_system=True)
         await db.upsert_port_group(g)
         ports_to_add = []
-        for pd in DEFAULT_SYSTEM_PORTS:
+        profile = load_json_config().get("default_port_profile", "minimal")
+        for pd in ports_for_profile(profile):
             ports_to_add.append(Port(group_id=g.id, name=pd["name"], number=pd["number"],
                      check_type=pd.get("check_type", "tcp"),
                      http_path=pd.get("http_path", "/"),
-                     expected_status=pd.get("expected_status", 200)))
+                     expected_status=pd.get("expected_status", 200),
+                     enabled=pd.get("enabled", True)))
         await db.upsert_ports(ports_to_add)
         sched.start_server(s)
         sched.invalidate_ports(s.id)

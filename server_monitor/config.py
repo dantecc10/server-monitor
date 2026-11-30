@@ -77,6 +77,26 @@ DEFAULT_SYSTEM_PORTS: list[dict[str, Any]] = [
 ]
 
 
+MINIMAL_PORTS = {22, 80, 443}
+STANDARD_PORTS = MINIMAL_PORTS | {
+    3306, 5432, 6379, 27017, 8080, 3000, 9090, 9100, 9200, 5672, 15672, 6443,
+}
+
+
+def ports_for_profile(profile: str = "minimal") -> list[dict[str, Any]]:
+    """Return default ports with enabled flags according to a profile.
+
+    Profiles: minimal (SSH/HTTP/HTTPS), standard (common services), all.
+    """
+    if profile == "standard":
+        enabled_set = STANDARD_PORTS
+    elif profile == "all":
+        enabled_set = {p["number"] for p in DEFAULT_SYSTEM_PORTS}
+    else:
+        enabled_set = MINIMAL_PORTS
+    return [{**p, "enabled": p["number"] in enabled_set} for p in DEFAULT_SYSTEM_PORTS]
+
+
 def ensure_dirs() -> None:
     CONFIG_DIR.mkdir(parents=True, exist_ok=True)
     DATA_DIR.mkdir(parents=True, exist_ok=True)

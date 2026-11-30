@@ -15,7 +15,7 @@ from ...core.state import StateStore
 from ...core.ssh import SSHManager
 from ...core.scheduler import Scheduler
 from ...core.models import Server, PortGroup, Port, AuthType
-from ...config import DEFAULT_SYSTEM_PORTS
+from ...config import DEFAULT_SYSTEM_PORTS, load_json_config, ports_for_profile
 
 
 _DB = None
@@ -201,9 +201,11 @@ class GnomeWindow(Adw.ApplicationWindow):
             await _DB.upsert_server(s)
             g = PortGroup(server_id=s.id, name="System", is_system=True)
             await _DB.upsert_port_group(g)
+            profile = load_json_config().get("default_port_profile", "minimal")
             ports = [Port(group_id=g.id, name=p["name"], number=p["number"],
                           check_type=p.get("check_type", "tcp"), http_path=p.get("http_path", "/"),
-                          expected_status=p.get("expected_status", 200)) for p in DEFAULT_SYSTEM_PORTS]
+                          expected_status=p.get("expected_status", 200), enabled=p.get("enabled", True))
+                     for p in ports_for_profile(profile)]
             await _DB.upsert_ports(ports)
             if _SCHED:
                 _SCHED.start_server(s)
