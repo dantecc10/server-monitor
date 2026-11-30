@@ -20,6 +20,14 @@ try:
 except Exception:
     HAS_MPL = False
 
+try:
+    gi.require_version("Vte", "2.91")
+    from gi.repository import Vte
+    from .terminal_themes import apply_theme, theme_names
+    HAS_VTE = True
+except Exception:
+    HAS_VTE = False
+
 from ..config import ensure_dirs, DB_PATH, DEFAULT_SYSTEM_PORTS
 from ..core.db import Database
 from ..core.state import StateStore
@@ -147,6 +155,10 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         maint_btn.connect("clicked", self.on_maintenance)
         hb.pack_start(maint_btn)
 
+        term_btn = Gtk.Button(label="Terminal")
+        term_btn.connect("clicked", lambda *_: self.open_terminal())
+        hb.pack_start(term_btn)
+
         self.search_entry = Gtk.SearchEntry()
         self.search_entry.set_placeholder_text("Filter servers...")
         self.search_entry.connect("search-changed", lambda *_: self.refresh())
@@ -192,6 +204,8 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         self._build_ports_tab()
         self._build_alerts_tab()
         self._build_settings_tab()
+        if HAS_VTE:
+            self._build_terminal_tab()
 
         # Start backend thread
         t = threading.Thread(target=_start_backend, daemon=True)
@@ -391,6 +405,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             ("SLO window (hours)", "slo_window_hours", str(cfg.get("slo_window_hours", 24))),
             ("Font size (px)", "font_size", str(cfg.get("font_size", 11))),
             ("UI zoom %", "ui_zoom", str(cfg.get("ui_zoom", 100))),
+            ("Terminal theme (Dracula/Nord/Solarized Dark/Gruvbox/One Dark)", "terminal_theme", str(cfg.get("terminal_theme", "Dracula"))),
             ("Reports enabled (true/false)", "report_enabled", str(cfg.get("report_enabled", False))),
             ("Report interval (hours)", "report_interval_hours", str(cfg.get("report_interval_hours", 24))),
             ("Report webhook URLs (comma)", "report_webhook_urls", str(cfg.get("report_webhook_urls", ""))),
@@ -442,6 +457,68 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 pass
         except Exception as e:
             self._error(str(e))
+
+    def _build_terminal_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        btnbox = Gtk.Box(spacing=6)
+        new_btn = Gtk.Button(label="+ New shell")
+        new_btn.connect("clicked", lambda *_: self.open_terminal(None))
+        new_srv = Gtk.Button(label="+ SSH to selected")
+        new_srv.connect("clicked", lambda *_: self.open_terminal(self._selected_server))
+        btnbox.pack_start(new_btn, False, False, 0)
+        btnbox.pack_start(new_srv, False, False, 0)
+        box.pack_start(btnbox, False, False, 0)
+        self.term_notebook = Gtk.Notebook()
+        self.term_notebook.set_scrollable(True)
+        box.pack_start(self.term_notebook, True, True, 0)
+        self._add_tab(box, "Terminal")
+
+    def open_terminal(self, server_id=None):
+        if not HAS_VTE:
+            self._error("VTE not available; install gir1.2-vte-2.91")
+            return
+        argv = ["/bin/bash"]
+        title = "local shell"
+        if server_id and _DB is not None:
+            def create(s):
+                if s is None:
+                    return
+                cmd = ["ssh", "-tt", "-p", str(s.ssh_port)]
+                if s.auth_type.value == "key" and s.key_path:
+                    cmd += ["-i", s.key_path]
+                cmd.append(f"{s.username}@{s.host}" if s.username else s.host)
+                nonlocal argv, title
+                argv = cmd
+                title = f"SSH {s.name}"
+                self._spawn_terminal(argv, title)
+            self._async(_DB.get_server(server_id), lambda s: create(s) if not isinstance(s, Exception) else None)
+        else:
+            self._spawn_terminal(argv, title)
+
+    def _spawn_terminal(self, argv, title):
+        term = Vte.Terminal()
+        try:
+            from ..config import load_json_config
+            theme = load_json_config().get("terminal_theme", "Dracula")
+        except Exception:
+            theme = "Dracula"
+        try:
+            apply_theme(term, theme)
+        except Exception:
+            pass
+        term.set_scrollback_lines(10000)
+        try:
+            term.spawn_sync(Vte.PtyFlags.DEFAULT, None, argv, None,
+                            GLib.SpawnFlags.DO_NOT_REAP_CHILD, None, None)
+        except Exception as e:
+            self._error(f"Terminal spawn failed: {e}")
+            return
+        label = Gtk.Label(label=title)
+        self.term_notebook.append_page(term, label)
+        self.term_notebook.set_current_page(-1)
+        term.show_all()
+        self.notebook.set_current_page(5 if HAS_VTE else 4)
 
     # ---------- refresh ----------
     def _async(self, coro, callback):
@@ -710,6 +787,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             ("Export metrics CSV", lambda *_: self.on_export_server("csv")),
             ("Export metrics JSON", lambda *_: self.on_export_server("json")),
             ("Test connection", self.on_test_connection),
+            ("Open terminal", lambda *_: self.open_terminal(self._selected_server)),
             ("Acknowledge all alerts", self.on_ack_alert),
         ]
         for label, cb in items:
