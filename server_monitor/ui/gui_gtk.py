@@ -833,6 +833,27 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         term.set_scrollback_lines(10000)
         term.spawn_sync(Vte.PtyFlags.DEFAULT, None, argv, envv,
                         GLib.SpawnFlags.DO_NOT_REAP_CHILD, None, None)
+        overlay = Gtk.Overlay()
+        overlay.add(term)
+        layer = Gtk.DrawingArea()
+        layer.set_app_paintable(True)
+        layer.set_can_focus(False)
+        term._remote_cursors = {}
+        def on_draw(widget, cr):
+            for idx, cur in enumerate(term._remote_cursors.values()):
+                x = 8 + cur["col"] * 9
+                y = 4 + cur["row"] * 18
+                cr.set_source_rgba(0.49, 0.83, 0.99, 0.9)
+                cr.rectangle(x, y, 9, 18)
+                cr.fill()
+                cr.set_source_rgb(1, 1, 1)
+                cr.set_font_size(10)
+                cr.move_to(x, y + 11)
+                cr.show_text(str(cur.get("user", "?"))[:6])
+        layer.connect("draw", on_draw)
+        overlay.add_overlay(layer)
+        term._overlay = overlay
+        term._cursor_layer = layer
         return term
 
     def _spawn_terminal(self, argv, title, server_id=None, envv=None):
@@ -842,7 +863,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self._error(f"Terminal spawn failed: {e}")
             return
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
-        paned.pack1(term, True, False)
+        paned.pack1(term._overlay, True, False)
         container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
         container.pack_start(paned, True, True, 0)
         container._argv = argv
@@ -864,7 +885,10 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 self.server_terminals.pop(server_id, None)
             container.destroy()
         close.connect("clicked", on_close)
+        viewers = Gtk.Label(label="")
+        viewers.set_tooltip_text("Viewers")
         tabbox.pack_start(label, True, True, 0)
+        tabbox.pack_start(viewers, False, False, 0)
         tabbox.pack_start(close, False, False, 0)
         tabbox.show_all()
         self.term_notebook.append_page(container, tabbox)
@@ -890,7 +914,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         except Exception as e:
             self._error(f"Split failed: {e}"); return
         paned.set_orientation(orientation)
-        paned.pack2(new_term, True, False)
+        paned.pack2(new_term._overlay, True, False)
         container._terms.append(new_term)
         container.show_all()
         self._last_term = new_term
@@ -946,7 +970,10 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
     def on_cmdline_cursor(self, entry, *_):
         sid = getattr(self, "local_session_id", "")
         if sid:
-            self.send_team_event({"type": "cursor", "session_id": sid,
+            from ..config import load_json_config
+            user = load_json_config().get("team_user", "local-user")
+            self.send_team_event({"type": "cursor", "session_id": sid, "user": user,
+                                  "row": 0, "col": len(entry.get_text()),
                                   "data": entry.get_text(), "server_id": self._selected_server or ""})
 
     def on_cmdline_activate(self, entry, *_):
@@ -2361,14 +2388,35 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         GLib.idle_add(lambda: self.team_status.set_text(f"WS: {status}"))
 
     def on_team_event(self, event):
-        from ..core.team_ws_client import format_event
+        from ..core.team_ws_client import format_event, parse_cursor_event
         line = format_event(event) + "\n"
-        def append():
+        cursor = parse_cursor_event(event)
+        def apply_event():
             buf = self.team_events_buffer
             buf.insert(buf.get_end_iter(), line)
+            if cursor:
+                term = self._active_term()
+                if term is not None and (not cursor["server_id"] or cursor["server_id"] == (self._selected_server or "")):
+                    term._remote_cursors[cursor["session"]] = cursor
+                    term._cursor_layer.queue_draw()
             if event.get("type") == "presence":
                 self.refresh_team()
-        GLib.idle_add(append)
+                self._update_viewer_badges(event.get("sessions", []))
+        GLib.idle_add(apply_event)
+
+    def _update_viewer_badges(self, sessions):
+        if not hasattr(self, "term_notebook"):
+            return
+        for idx in range(self.term_notebook.get_n_pages()):
+            page = self.term_notebook.get_nth_page(idx)
+            terms = getattr(page, "_terms", [])
+            if not terms:
+                continue
+            tab = self.term_notebook.get_tab_label(page)
+            label = next((c for c in tab.get_children() if isinstance(c, Gtk.Label) and c.get_tooltip_text() == "Viewers"), None)
+            if label:
+                count = sum(1 for s in sessions if s.get("server_id") and s.get("server_id") == getattr(page, "_server_id", None))
+                label.set_text(f"👥{count}" if count else "")
 
     def on_team_connect(self, *_):
         wid = self._current_workspace_id()

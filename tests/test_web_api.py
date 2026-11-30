@@ -186,6 +186,10 @@ async def test_team_websocket_presence(tmp_path):
                 assert alice["view"] == "terminal"
                 ws2.send_json({"type": "input", "session_id": s2["id"], "data": "ls -la"})
                 assert ws1.receive_json()["data"] == "ls -la"
+                ws2.send_json({"type": "cursor", "session_id": s2["id"], "user": "bob",
+                               "row": 4, "col": 9, "server_id": "srv2"})
+                cur = ws1.receive_json()
+                assert cur["type"] == "cursor" and cur["row"] == 4 and cur["col"] == 9
         sched.stop(); ssh.close_all(); await db.close()
     finally:
         config.DB_PATH = old

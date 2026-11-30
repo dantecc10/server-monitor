@@ -9,6 +9,22 @@ import time
 import websocket
 
 
+def parse_cursor_event(event: dict) -> dict | None:
+    """Normalize a cursor event into {session, user, row, col, server_id}."""
+    if event.get("type") != "cursor":
+        return None
+    try:
+        return {
+            "session": event.get("session_id", ""),
+            "user": event.get("user", "guest"),
+            "row": max(0, int(event.get("row", 0))),
+            "col": max(0, int(event.get("col", 0))),
+            "server_id": event.get("server_id", ""),
+        }
+    except Exception:
+        return None
+
+
 def format_event(event: dict) -> str:
     """Render a multiplayer event as a short human-readable line."""
     kind = event.get("type", "?")
