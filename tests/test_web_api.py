@@ -39,6 +39,36 @@ async def test_collab_api(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_audit_log_permissions(tmp_path):
+    import server_monitor.config as config
+    old = config.DB_PATH
+    config.DB_PATH = tmp_path / "audit.db"
+    try:
+        db = Database(str(config.DB_PATH))
+        await db.connect()
+        state = StateStore(); ssh = SSHManager(); sched = Scheduler(db, state, ssh)
+        app = create_app(db, state, ssh, sched)
+        from server_monitor.core.models import Workspace, User
+        from server_monitor.core.auth import hash_password
+        w = Workspace(name="Team"); await db.add_workspace(w)
+        for name, role in (("owner", "owner"), ("viewer", "viewer")):
+            await db.add_user(User(username=name, password_hash=hash_password("pw"), role=role))
+        from fastapi.testclient import TestClient
+        with TestClient(app) as c:
+            tokens = {n: c.post("/api/auth/login", json={"username": n, "password": "pw"}).json()["token"]
+                      for n in ("owner", "viewer")}
+            h = lambda n: {"Authorization": f"Bearer {tokens[n]}"}
+            users = {u["username"]: u["id"] for u in c.get("/api/users", headers=h("owner")).json()}
+            c.post(f"/api/workspaces/{w.id}/share", json={"user_id": users["viewer"], "role": "viewer"}, headers=h("owner"))
+            assert c.get("/api/audit", headers=h("owner")).json()["events"][0]["action"] == "share_workspace"
+            assert c.get("/api/audit", headers=h("viewer")).status_code == 403
+            assert c.get("/api/audit", params={"action": "share_workspace"}, headers=h("owner")).json()["events"]
+        sched.stop(); ssh.close_all(); await db.close()
+    finally:
+        config.DB_PATH = old
+
+
+@pytest.mark.asyncio
 async def test_team_invitation_flow(tmp_path):
     import server_monitor.config as config
     old = config.DB_PATH

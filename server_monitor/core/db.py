@@ -142,6 +142,16 @@ CREATE TABLE IF NOT EXISTS workspaces (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS audit_log (
+    id TEXT PRIMARY KEY,
+    actor TEXT NOT NULL DEFAULT '',
+    action TEXT NOT NULL,
+    target_type TEXT NOT NULL DEFAULT '',
+    target_id TEXT NOT NULL DEFAULT '',
+    details TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS invitations (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
@@ -509,6 +519,23 @@ class Database:
         cur = await self.conn.execute("SELECT server_id FROM workspace_servers WHERE workspace_id=?", (wid,))
         rows = await cur.fetchall()
         return [r["server_id"] for r in rows]
+
+    # ---------- audit log ----------
+    async def audit(self, actor: str, action: str, target_type: str = "", target_id: str = "", details: str = "") -> None:
+        import uuid
+        await self.conn.execute(
+            "INSERT INTO audit_log (id,actor,action,target_type,target_id,details,created_at) VALUES (?,?,?,?,?,?,?)",
+            (uuid.uuid4().hex[:12], actor, action, target_type, target_id, details,
+             __import__("datetime").datetime.utcnow().isoformat()))
+        await self.conn.commit()
+
+    async def list_audit(self, limit: int = 200, action: str = "") -> list[dict]:
+        if action:
+            cur = await self.conn.execute("SELECT * FROM audit_log WHERE action=? ORDER BY created_at DESC LIMIT ?",
+                                          (action, limit))
+        else:
+            cur = await self.conn.execute("SELECT * FROM audit_log ORDER BY created_at DESC LIMIT ?", (limit,))
+        return [dict(r) for r in await cur.fetchall()]
 
     # ---------- team invitations ----------
     async def create_invitation(self, wid: str, email: str, role: str, invited_by: str, token: str) -> dict:

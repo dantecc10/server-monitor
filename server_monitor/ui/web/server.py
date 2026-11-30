@@ -121,14 +121,19 @@ def create_app(db, state, ssh, sched):
             raise HTTPException(403, "forbidden")
         return [u.to_dict() for u in await db.list_users()]
 
+    async def audit_action(actor, action, target_type="", target_id="", details=""):
+        await db.audit(str(actor or "anonymous"), action, target_type, target_id, details)
+
     def _require_manager(user):
         if not user or not can(user.role, "manage_workspaces"):
             raise HTTPException(403, "forbidden")
 
     @app.post("/api/workspaces/{wid}/share")
     async def share_workspace(wid: str, payload: dict, authorization: str | None = Header(None)):
-        _require_manager(await current_user(authorization))
+        user = await current_user(authorization); _require_manager(user)
         await db.grant_workspace(wid, payload.get("user_id", ""), payload.get("role", "viewer"))
+        await audit_action(user.username if user else "?", "share_workspace", "workspace", wid,
+                           f"{payload.get('user_id')} as {payload.get('role')}")
         return {"ok": True}
 
     @app.get("/api/workspaces/{wid}/shares")
@@ -137,14 +142,17 @@ def create_app(db, state, ssh, sched):
 
     @app.delete("/api/workspaces/{wid}/shares/{user_id}")
     async def revoke_workspace_share(wid: str, user_id: str, authorization: str | None = Header(None)):
-        _require_manager(await current_user(authorization))
+        user = await current_user(authorization); _require_manager(user)
         await db.revoke_workspace(wid, user_id)
+        await audit_action(user.username if user else "?", "revoke_workspace", "workspace", wid, user_id)
         return {"ok": True}
 
     @app.post("/api/servers/{sid}/share")
     async def share_host(sid: str, payload: dict, authorization: str | None = Header(None)):
-        _require_manager(await current_user(authorization))
+        user = await current_user(authorization); _require_manager(user)
         await db.grant_host(sid, payload.get("user_id", ""), payload.get("role", "viewer"))
+        await audit_action(user.username if user else "?", "share_host", "server", sid,
+                           f"{payload.get('user_id')} as {payload.get('role')}")
         return {"ok": True}
 
     @app.get("/api/servers/{sid}/shares")
@@ -153,16 +161,20 @@ def create_app(db, state, ssh, sched):
 
     @app.delete("/api/servers/{sid}/shares/{user_id}")
     async def revoke_host_share(sid: str, user_id: str, authorization: str | None = Header(None)):
-        _require_manager(await current_user(authorization))
+        user = await current_user(authorization); _require_manager(user)
         await db.revoke_host(sid, user_id)
+        await audit_action(user.username if user else "?", "revoke_host", "server", sid, user_id)
         return {"ok": True}
 
     @app.post("/api/workspaces/{wid}/invite")
     async def invite(wid: str, payload: dict, authorization: str | None = Header(None)):
         user = await current_user(authorization)
         _require_manager(user)
-        return await db.create_invitation(wid, payload.get("email", ""), payload.get("role", "viewer"),
-                                          user.id if user else "", new_token())
+        inv = await db.create_invitation(wid, payload.get("email", ""), payload.get("role", "viewer"),
+                                        user.id if user else "", new_token())
+        await audit_action(user.username if user else "?", "invite", "workspace", wid,
+                           f"{payload.get('email')} as {payload.get('role')}")
+        return inv
 
     @app.get("/api/workspaces/{wid}/invitations")
     async def invitations(wid: str):
@@ -177,6 +189,7 @@ def create_app(db, state, ssh, sched):
             raise HTTPException(400, str(e))
         if not res:
             raise HTTPException(400, "invalid invitation")
+        await audit_action(res["user"]["username"], "accept_invitation", "invitation", token, res["user"]["role"])
         return res
 
     @app.post("/api/invitations/{token}/reject")
@@ -185,7 +198,15 @@ def create_app(db, state, ssh, sched):
         res = await reject(db, token)
         if not res:
             raise HTTPException(400, "invalid invitation")
+        await audit_action("anonymous", "reject_invitation", "invitation", token)
         return res
+
+    @app.get("/api/audit")
+    async def audit_log(limit: int = 200, action: str = "", authorization: str | None = Header(None)):
+        user = await current_user(authorization)
+        if not user or not can(user.role, "manage_workspaces"):
+            raise HTTPException(403, "forbidden")
+        return {"events": await db.list_audit(limit, action)}
 
     @app.get("/api/me/can")
     async def me_can(action: str, authorization: str | None = Header(None)):
