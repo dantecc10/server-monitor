@@ -38,6 +38,40 @@ async def test_collab_api(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_team_websocket_presence(tmp_path):
+    import server_monitor.config as config
+    old = config.DB_PATH
+    config.DB_PATH = tmp_path / "ws.db"
+    try:
+        db = Database(str(config.DB_PATH))
+        await db.connect()
+        state = StateStore(); ssh = SSHManager(); sched = Scheduler(db, state, ssh)
+        app = create_app(db, state, ssh, sched)
+        from server_monitor.core.models import Workspace
+        w = Workspace(name="Team")
+        await db.add_workspace(w)
+        s1 = await db.create_session(w.id, "alice", "dashboard", "srv1")
+        s2 = await db.create_session(w.id, "bob", "dashboard", "srv2")
+
+        from fastapi.testclient import TestClient
+        with TestClient(app) as c:
+            with c.websocket_connect(f"/ws/teams/{w.id}") as ws1, c.websocket_connect(f"/ws/teams/{w.id}") as ws2:
+                first = ws1.receive_json()
+                assert first["type"] == "presence"
+                ws2.receive_json()  # initial presence for second client
+                ws1.send_json({"type": "view", "session_id": s1["id"], "view": "terminal", "server_id": "srv1"})
+                msg = ws2.receive_json()
+                assert msg["type"] == "presence"
+                alice = next(p for p in msg["sessions"] if p["user_id"] == "alice")
+                assert alice["view"] == "terminal"
+                ws2.send_json({"type": "input", "session_id": s2["id"], "data": "ls -la"})
+                assert ws1.receive_json()["data"] == "ls -la"
+        sched.stop(); ssh.close_all(); await db.close()
+    finally:
+        config.DB_PATH = old
+
+
+@pytest.mark.asyncio
 async def test_servers_endpoint(tmp_path):
     # use temporary DB by monkeypatching module path
     import server_monitor.config as config

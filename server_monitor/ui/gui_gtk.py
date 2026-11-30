@@ -229,6 +229,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         self._build_history_tab()
         if HAS_VTE:
             self._build_logs_tab()
+        self._build_team_tab()
 
         # Start backend thread
         t = threading.Thread(target=_start_backend, daemon=True)
@@ -484,6 +485,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             ("SSH keepalive count", "ssh_keepalive_count", str(cfg.get("ssh_keepalive_count", 3))),
             ("Default port profile (minimal/standard/all)", "default_port_profile", str(cfg.get("default_port_profile", "minimal"))),
             ("SSH host key policy (auto/reject)", "ssh_host_key_policy", str(cfg.get("ssh_host_key_policy", "auto"))),
+            ("Team username", "team_user", str(cfg.get("team_user", "local-user"))),
             ("Reports enabled (true/false)", "report_enabled", str(cfg.get("report_enabled", False))),
             ("Report interval (hours)", "report_interval_hours", str(cfg.get("report_interval_hours", 24))),
             ("Report webhook URLs (comma)", "report_webhook_urls", str(cfg.get("report_webhook_urls", ""))),
@@ -999,6 +1001,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self.refresh_tunnels()
             self.refresh_workspaces()
             self.refresh_history()
+            self.refresh_team()
 
         self._async(fetch(), cb)
         return True
@@ -1230,6 +1233,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             return
         self._selected_server = getattr(row, "_server_id", None)
         self._refresh_selected()
+        self.broadcast_view()
 
     def on_server_list_button_press(self, widget, event):
         if event.button != 3:
@@ -2123,6 +2127,79 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 return
             self.log_buffer.set_text(res or "")
         self._async(do(), cb)
+
+    def _build_team_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        self.team_list = Gtk.ListBox()
+        scroll = Gtk.ScrolledWindow(); scroll.add(self.team_list)
+        box.pack_start(scroll, True, True, 0)
+        btnbox = Gtk.Box(spacing=6)
+        join = Gtk.Button(label="Join workspace session"); join.connect("clicked", self.on_join_team)
+        leave = Gtk.Button(label="Leave"); leave.connect("clicked", self.on_leave_team)
+        for b in (join, leave):
+            btnbox.pack_start(b, False, False, 0)
+        box.pack_start(btnbox, False, False, 0)
+        self._add_tab(box, "Team")
+
+    def _current_workspace_id(self):
+        return self.workspace_combo.get_active_id() if hasattr(self, "workspace_combo") else None
+
+    def refresh_team(self):
+        if _DB is None or not hasattr(self, "team_list"):
+            return
+        wid = self._current_workspace_id()
+        if not wid:
+            return
+        async def fetch(): return await _DB.list_sessions(wid)
+        def cb(res):
+            if isinstance(res, Exception) or res is None: return
+            for c in list(self.team_list.get_children()): self.team_list.remove(c)
+            for s in res:
+                row = Gtk.ListBoxRow()
+                lbl = Gtk.Label(label=f"{s['user_id']} — {s['view']} / {s['server_id'] or '—'}", halign=Gtk.Align.START)
+                row.add(lbl)
+                self.team_list.append(row)
+        self._async(fetch(), cb)
+
+    def on_join_team(self, *_):
+        wid = self._current_workspace_id()
+        if not wid or _DB is None:
+            self._error("Select a workspace first"); return
+        try:
+            from ..config import load_json_config
+            user = load_json_config().get("team_user", "local-user")
+        except Exception:
+            user = "local-user"
+        idx = self.notebook.get_current_page()
+        view = self.notebook.get_tab_label_text(self.notebook.get_nth_page(idx)) if idx >= 0 else "dashboard"
+        async def do():
+            s = await _DB.create_session(wid, user, view.lower(), self._selected_server or "")
+            return s["id"]
+        def cb(res):
+            if isinstance(res, Exception): return
+            self.local_session_id = res
+            self.refresh_team()
+        self._async(do(), cb)
+
+    def on_leave_team(self, *_):
+        sid = getattr(self, "local_session_id", None)
+        if not sid or _DB is None: return
+        async def do(): await _DB.end_session(sid)
+        def cb(r):
+            self.local_session_id = None
+            self.refresh_team()
+        self._async(do(), cb)
+
+    def broadcast_view(self):
+        sid = getattr(self, "local_session_id", None)
+        if not sid or _DB is None:
+            return
+        idx = self.notebook.get_current_page()
+        view = self.notebook.get_tab_label_text(self.notebook.get_nth_page(idx)) if idx >= 0 else "dashboard"
+        async def do():
+            await _DB.heartbeat(sid, view.lower(), self._selected_server or "")
+        self._async(do(), lambda r: self.refresh_team())
 
     def on_ack_alert(self, *_):
         # ack first selected? For simplicity ack all unacked

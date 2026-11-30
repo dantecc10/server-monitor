@@ -19,6 +19,7 @@ from ...core.auth import hash_password, verify_password, can
 def create_app(db, state, ssh, sched):
     app = FastAPI(title="Server Monitor")
     tokens: dict[str, str] = {}  # token -> user id
+    team_connections: dict[str, set[WebSocket]] = {}
 
     def current_user(authorization: str | None = None):
         if not authorization:
@@ -333,6 +334,41 @@ def create_app(db, state, ssh, sched):
     async def export_json(server_id: str, limit: int = 5000):
         data = await db.export_metrics_json(server_id, limit)
         return JSONResponse(content=json.loads(data))
+
+    async def _broadcast_team(wid: str, payload: dict, exclude: WebSocket = None):
+        for conn in list(team_connections.get(wid, set())):
+            if conn is exclude:
+                continue
+            try:
+                await conn.send_json(payload)
+            except Exception:
+                team_connections.get(wid, set()).discard(conn)
+
+    @app.websocket("/ws/teams/{wid}")
+    async def team_ws(ws: WebSocket, wid: str):
+        await ws.accept()
+        team_connections.setdefault(wid, set()).add(ws)
+        try:
+            await ws.send_json({"type": "presence", "sessions": await db.list_sessions(wid)})
+            while True:
+                data = await ws.receive_json()
+                kind = data.get("type")
+                if kind == "view":
+                    sid = data.get("session_id", "")
+                    await db.heartbeat(sid, data.get("view", "dashboard"), data.get("server_id", ""))
+                    await _broadcast_team(wid, {
+                        "type": "presence",
+                        "sessions": await db.list_sessions(wid),
+                        "event": data,
+                    }, exclude=ws)
+                elif kind in ("input", "cursor"):
+                    await _broadcast_team(wid, data, exclude=ws)
+        except WebSocketDisconnect:
+            pass
+        except Exception:
+            pass
+        finally:
+            team_connections.get(wid, set()).discard(ws)
 
     @app.websocket("/ws")
     async def websocket_endpoint(ws: WebSocket):
