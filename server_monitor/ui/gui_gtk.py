@@ -250,13 +250,37 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             cards.pack_start(c, True, True, 0)
         box.pack_start(cards, False, False, 0)
 
-        # chart
+        # charts (separated per resource)
         if HAS_MPL:
-            self.fig = Figure(figsize=(6, 2.2), dpi=90)
-            self.ax = self.fig.add_subplot(111)
+            chartbar = Gtk.Box(spacing=6)
+            chart_lbl = Gtk.Label(label="History")
+            chart_lbl.get_style_context().add_class("subtitle")
+            self.range_combo = Gtk.ComboBoxText()
+            for txt in ("last 60", "last 200", "last 500"):
+                self.range_combo.append_text(txt)
+            self.range_combo.set_active(0)
+            self.range_combo.connect("changed", lambda *_: self._refresh_selected())
+            chartbar.pack_start(chart_lbl, False, False, 0)
+            chartbar.pack_start(self.range_combo, False, False, 0)
+            box.pack_start(chartbar, False, False, 0)
+
+            self.fig = Figure(figsize=(6, 6), dpi=90)
+            self.axes = {
+                "cpu": self.fig.add_subplot(411),
+                "mem": self.fig.add_subplot(412),
+                "disk": self.fig.add_subplot(413),
+                "net": self.fig.add_subplot(414),
+            }
             self.canvas = FigureCanvasGTK3Agg(self.fig)
-            self.canvas.set_size_request(-1, 140)
+            self.canvas.set_size_request(-1, 360)
             box.pack_start(self.canvas, False, False, 6)
+
+        # system info
+        self.system_info_label = Gtk.Label(label="System: —")
+        self.system_info_label.get_style_context().add_class("subtitle")
+        self.system_info_label.set_halign(Gtk.Align.START)
+        self.system_info_label.set_line_wrap(True)
+        box.pack_start(self.system_info_label, False, False, 4)
 
         # ports table
         lbl = Gtk.Label(label="Ports")
@@ -861,13 +885,17 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             ports = await _DB.list_ports_for_server(sid)
             groups = await _DB.list_port_groups(sid)
             checks = await _STATE.get_port_checks(sid)
-            hist = await _STATE.get_history(sid, 60)
-            return m, ports, groups, checks, hist
+            limit = 60
+            if hasattr(self, "range_combo"):
+                limit = [60, 200, 500][max(0, self.range_combo.get_active())]
+            hist = await _STATE.get_history(sid, limit)
+            server = await _DB.get_server(sid)
+            return m, ports, groups, checks, hist, server
 
         def cb(res):
             if isinstance(res, Exception) or res is None:
                 return
-            m, ports, groups, checks, hist = res
+            m, ports, groups, checks, hist, server = res
             if m is not None:
                 self._set_card(self.card_cpu, f"{m.cpu_percent:.1f} %", m.cpu_percent / 100.0,
                                f"{m.proc_count} processes")
@@ -878,6 +906,22 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 self._set_card(self.card_load, f"{m.load1:.2f}", min(m.load1 / 8.0, 1.0),
                                f"5m {m.load5:.2f} · 15m {m.load15:.2f}")
             self.dash_title.set_text(f"Dashboard — {sid}")
+            try:
+                import json
+                inv = json.loads(server.inventory) if server and server.inventory else {}
+                if inv:
+                    parts = [
+                        f"OS: {inv.get('os', '').splitlines()[0] if inv.get('os') else '—'}",
+                        f"Kernel: {inv.get('kernel', '—')}",
+                        f"CPU: {inv.get('cpu_model', '').replace('model name:', '').strip() or '—'} ({inv.get('cpu', '?')} cores)",
+                        f"RAM: {(m.mem_total_b / 1073741824 if m else 0):.1f} GB",
+                        f"Uptime: {(m.uptime_s / 86400 if m else 0):.1f} days",
+                    ]
+                    self.system_info_label.set_text(" | ".join(parts))
+                else:
+                    self.system_info_label.set_text("System: inventory not collected yet")
+            except Exception:
+                self.system_info_label.set_text("System: —")
             if HAS_MPL and hist:
                 self._plot_history(hist)
 
@@ -928,17 +972,24 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
 
     def _plot_history(self, hist):
         try:
-            self.ax.clear()
+            colors = {"cpu": "#7dd3fc", "mem": "#22c55e", "disk": "#f59e0b", "net": "#c084fc"}
             xs = list(range(len(hist)))
-            cpu = [h.cpu_percent for h in hist]
-            mem = [h.mem_percent for h in hist]
-            disk = [h.disk_percent for h in hist]
-            self.ax.plot(xs, cpu, label="CPU %", color="#7dd3fc")
-            self.ax.plot(xs, mem, label="MEM %", color="#22c55e")
-            self.ax.plot(xs, disk, label="DISK %", color="#f59e0b")
-            self.ax.set_ylim(0, 100)
-            self.ax.legend(loc="upper left", fontsize=8)
-            self.ax.grid(True, alpha=0.2)
+            series = {
+                "cpu": ([h.cpu_percent for h in hist], "CPU %"),
+                "mem": ([h.mem_percent for h in hist], "MEM %"),
+                "disk": ([h.disk_percent for h in hist], "DISK %"),
+                "net": ([h.net_rx_bps / 1048576 for h in hist], "NET RX MB/s"),
+            }
+            for key, ax in self.axes.items():
+                ax.clear()
+                vals, label = series[key]
+                ax.plot(xs, vals, color=colors[key], linewidth=1.6)
+                if key != "net":
+                    ax.set_ylim(0, 100)
+                ax.set_ylabel(label, fontsize=8)
+                ax.grid(True, alpha=0.2)
+                ax.tick_params(labelsize=7)
+                ax.legend([label], loc="upper left", fontsize=7)
             self.fig.tight_layout()
             self.canvas.draw()
         except Exception:
