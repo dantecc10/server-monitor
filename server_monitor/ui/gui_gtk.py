@@ -222,6 +222,8 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         self._build_credentials_tab()
         self._build_tunnels_tab()
         self._build_history_tab()
+        if HAS_VTE:
+            self._build_logs_tab()
 
         # Start backend thread
         t = threading.Thread(target=_start_backend, daemon=True)
@@ -2010,6 +2012,71 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         if _DB is None: return
         async def do(): await _DB.clear_command_history()
         def cb(r): self.refresh_history()
+        self._async(do(), cb)
+
+    def _build_logs_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        ctrl = Gtk.Box(spacing=6)
+        self.log_source = Gtk.ComboBoxText()
+        for s in ("journalctl", "syslog", "messages", "dmesg"):
+            self.log_source.append_text(s)
+        self.log_source.set_active(0)
+        self.log_lines = Gtk.Entry(); self.log_lines.set_text("100"); self.log_lines.set_width_chars(6)
+        self.log_unit = Gtk.Entry(); self.log_unit.set_placeholder_text("unit (journalctl)")
+        self.log_filter = Gtk.Entry(); self.log_filter.set_placeholder_text("filter text")
+        self.log_auto = Gtk.CheckButton(label="Auto")
+        self.log_auto.set_active(True)
+        refresh = Gtk.Button(label="Refresh"); refresh.connect("clicked", lambda *_: self.refresh_logs())
+        for w in (Gtk.Label(label="Source"), self.log_source, Gtk.Label(label="Lines"), self.log_lines,
+                  self.log_unit, self.log_filter, self.log_auto, refresh):
+            ctrl.pack_start(w, False, False, 0)
+        box.pack_start(ctrl, False, False, 0)
+        self.log_view = Gtk.TextView()
+        self.log_view.set_editable(False)
+        self.log_view.set_monospace(True)
+        self.log_buffer = self.log_view.get_buffer()
+        scroll = Gtk.ScrolledWindow(); scroll.add(self.log_view)
+        box.pack_start(scroll, True, True, 0)
+        self._add_tab(box, "Logs")
+        GLib.timeout_add_seconds(5, self._auto_logs)
+
+    def _auto_logs(self):
+        if getattr(self, "log_auto", None) and self.log_auto.get_active():
+            idx = self.notebook.get_current_page()
+            if idx >= 0:
+                label = self.notebook.get_tab_label_text(self.notebook.get_nth_page(idx))
+                if label == "Logs":
+                    self.refresh_logs()
+        return True
+
+    def refresh_logs(self):
+        sid = self._selected_server
+        if not sid or _DB is None:
+            return
+        async def do():
+            from ..core.logs import tail_logs
+            from ..core.ssh import SSHConnection
+            s = await _DB.get_server(sid)
+            if s is None:
+                return "server not found"
+            if s.host in ("localhost", "127.0.0.1", "local"):
+                conn = None
+                import subprocess
+                cmd = ["journalctl", "-n", self.log_lines.get_text() or "100", "--no-pager"]
+                try:
+                    out = subprocess.run(cmd, capture_output=True, text=True, timeout=15).stdout
+                except Exception as e:
+                    out = str(e)
+                return out
+            conn = SSHConnection(s)
+            return await tail_logs(s, conn, self.log_source.get_text(),
+                                   int(self.log_lines.get_text() or 100), self.log_unit.get_text(),
+                                   self.log_filter.get_text())
+        def cb(res):
+            if isinstance(res, Exception):
+                return
+            self.log_buffer.set_text(res or "")
         self._async(do(), cb)
 
     def on_ack_alert(self, *_):
