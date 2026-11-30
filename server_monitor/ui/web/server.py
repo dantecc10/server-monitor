@@ -266,6 +266,31 @@ def create_app(db, state, ssh, sched):
         await db.end_session(sid)
         return {"ok": True}
 
+    @app.get("/api/workspaces/{wid}/secrets/export")
+    async def export_secrets(wid: str, passphrase: str = "", authorization: str | None = Header(None)):
+        user = await current_user(authorization)
+        if not user or not can(user.role, "manage_workspaces"):
+            raise HTTPException(403, "forbidden")
+        from ...core.sync import export_workspace_secrets
+        from ...config import load_json_config
+        try:
+            return {"token": await export_workspace_secrets(db, wid, passphrase or None, load_json_config())}
+        except Exception as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/workspaces/secrets/import")
+    async def import_secrets(payload: dict, authorization: str | None = Header(None)):
+        user = await current_user(authorization)
+        if not user or not can(user.role, "manage_workspaces"):
+            raise HTTPException(403, "forbidden")
+        from ...core.sync import import_workspace_secrets
+        from ...config import load_json_config
+        try:
+            return await import_workspace_secrets(db, payload.get("token", ""),
+                                                  payload.get("passphrase") or None, load_json_config())
+        except Exception as e:
+            raise HTTPException(400, str(e))
+
     @app.get("/api/workspaces/{wid}/export")
     async def export_ws(wid: str, passphrase: str = ""):
         from ...core.sync import export_workspace

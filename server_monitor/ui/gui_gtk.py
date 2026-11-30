@@ -2284,7 +2284,9 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         rh = Gtk.Button(label="Revoke host"); rh.connect("clicked", lambda *_: self.on_share_host(False))
         au = Gtk.Button(label="Add local user"); au.connect("clicked", self.on_add_local_user)
         inv = Gtk.Button(label="Invite by email"); inv.connect("clicked", self.on_invite_email)
-        for w in (Gtk.Label(label="Share"), self.share_user_combo, self.share_role_combo, gw, rw, gh, rh, au, inv):
+        exp_sec = Gtk.Button(label="Export secrets"); exp_sec.connect("clicked", self.on_export_secrets)
+        imp_sec = Gtk.Button(label="Import secrets"); imp_sec.connect("clicked", self.on_import_secrets)
+        for w in (Gtk.Label(label="Share"), self.share_user_combo, self.share_role_combo, gw, rw, gh, rh, au, inv, exp_sec, imp_sec):
             sharebox.pack_start(w, False, False, 0)
         box.pack_start(sharebox, False, False, 0)
         GLib.idle_add(self.refresh_share_users)
@@ -2438,6 +2440,62 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             for server_id, r in res.items():
                 self.team_events_buffer.insert(self.team_events_buffer.get_end_iter(),
                                                f"[{server_id}] {r.get('stdout') or r.get('error')}\n")
+        self._async(do(), cb)
+
+    def _passphrase_dialog(self, title):
+        dlg = Gtk.Dialog(title=title, transient_for=self, flags=0)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = dlg.get_content_area(); box.set_spacing(6); box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        e_pass = Gtk.Entry(); e_pass.set_visibility(False)
+        hb = Gtk.Box(spacing=6); l = Gtk.Label(label="Passphrase"); l.set_size_request(120, -1); l.set_halign(Gtk.Align.START)
+        hb.pack_start(l, False, False, 0); hb.pack_start(e_pass, True, True, 0); box.pack_start(hb, False, False, 0)
+        dlg.show_all(); resp = dlg.run()
+        val = e_pass.get_text()
+        dlg.destroy()
+        return val if resp == Gtk.ResponseType.OK else None
+
+    def on_export_secrets(self, *_):
+        wid = self._current_workspace_id()
+        if not wid or _DB is None:
+            self._error("Select a workspace first"); return
+        pw = self._passphrase_dialog("Export workspace secrets")
+        if pw is None: return
+        async def do():
+            from ..config import load_json_config
+            from ..core.sync import export_workspace_secrets
+            return await export_workspace_secrets(_DB, wid, pw, load_json_config())
+        def cb(res):
+            if isinstance(res, Exception):
+                self._error(str(res)); return
+            dlg = Gtk.Dialog(title="Encrypted secrets token", transient_for=self, flags=0)
+            dlg.add_buttons(Gtk.STOCK_CLOSE, Gtk.ResponseType.CLOSE)
+            tv = Gtk.TextView(); tv.set_editable(False); tv.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+            tv.get_buffer().set_text(res)
+            sc = Gtk.ScrolledWindow(); sc.add(tv); dlg.get_content_area().pack_start(sc, True, True, 0)
+            dlg.set_default_size(600, 240); dlg.show_all(); dlg.run(); dlg.destroy()
+        self._async(do(), cb)
+
+    def on_import_secrets(self, *_):
+        if _DB is None: return
+        dlg = Gtk.Dialog(title="Import workspace secrets", transient_for=self, flags=0)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = dlg.get_content_area(); box.set_spacing(6); box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        e_token = Gtk.Entry(); e_pass = Gtk.Entry(); e_pass.set_visibility(False)
+        for lab, w in (("Token", e_token), ("Passphrase", e_pass)):
+            hb = Gtk.Box(spacing=6); l = Gtk.Label(label=lab); l.set_size_request(100, -1); l.set_halign(Gtk.Align.START)
+            hb.pack_start(l, False, False, 0); hb.pack_start(w, True, True, 0); box.pack_start(hb, False, False, 0)
+        dlg.show_all(); resp = dlg.run()
+        token, pw = e_token.get_text(), e_pass.get_text(); dlg.destroy()
+        if resp != Gtk.ResponseType.OK: return
+        async def do():
+            from ..config import load_json_config
+            from ..core.sync import import_workspace_secrets
+            return await import_workspace_secrets(_DB, token, pw, load_json_config())
+        def cb(res):
+            if isinstance(res, Exception):
+                self._error(str(res)); return
+            self.refresh_credentials(); self.refresh_tunnels()
+            self._info(f"Imported {res['credentials']} credentials, {res['tunnels']} tunnels")
         self._async(do(), cb)
 
     def on_invite_email(self, *_):

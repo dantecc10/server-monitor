@@ -32,4 +32,18 @@ async def test_encrypted_workspace_roundtrip(tmp_path):
     assert len(await db.list_workspaces()) == 2
     with pytest.raises(Exception):
         await import_workspace(db, token, "wrong-pass")
+    # secrets export/import round-trip
+    from server_monitor.core.models import Credential, Tunnel
+    import keyring
+    c = Credential(name="prod", username="root", host="10.0.0.5")
+    await db.add_credential(c)
+    keyring.set_password("server-monitor", c.id, "supersecret")
+    t = Tunnel(server_id=s.id, name="db", kind="local", local_port=5432, remote_host="127.0.0.1", remote_port=5432)
+    await db.add_tunnel(t)
+    from server_monitor.core.sync import export_workspace_secrets, import_workspace_secrets
+    stoken = await export_workspace_secrets(db, w.id, "pw")
+    assert "supersecret" not in stoken
+    res = await import_workspace_secrets(db, stoken, "pw")
+    assert res["credentials"] == 1 and res["tunnels"] == 1
+    assert len(await db.list_credentials()) == 2
     await db.close()
