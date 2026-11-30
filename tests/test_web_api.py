@@ -277,6 +277,11 @@ async def test_team_websocket_presence(tmp_path):
                                "row": 4, "col": 9, "server_id": "srv2"})
                 cur = ws1.receive_json()
                 assert cur["type"] == "cursor" and cur["row"] == 4 and cur["col"] == 9
+                ws1.send_json({"type": "layout", "session_id": s1["id"],
+                               "layout": {"split_view": True, "focus": False}})
+                lay = ws2.receive_json()
+                assert lay["type"] == "layout" and lay["layout"]["split_view"] is True
+                assert (await db.get_layout(w.id))["split_view"] is True
         sched.stop(); ssh.close_all(); await db.close()
     finally:
         config.DB_PATH = old

@@ -1739,6 +1739,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 await _DB.save_layout(wid, layout)
             self._async(save(), lambda r: None)
         self._info("Split view " + ("on" if self._split_view else "off"))
+        self.send_layout()
 
     def show_shortcuts(self, *_):
         shortcuts = [
@@ -1763,6 +1764,27 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             box.pack_start(hb, False, False, 0)
         dlg.set_default_size(400, 320); dlg.show_all(); dlg.run(); dlg.destroy()
 
+    def current_layout(self):
+        return {
+            "split_view": bool(getattr(self, "_split_view", False)),
+            "focus": bool(getattr(self, "_focus_mode", False)),
+        }
+
+    def send_layout(self):
+        sid = getattr(self, "local_session_id", "")
+        if sid:
+            self.send_team_event({"type": "layout", "session_id": sid,
+                                  "layout": self.current_layout()})
+
+    def apply_remote_layout(self, layout):
+        try:
+            if bool(layout.get("split_view")) != bool(getattr(self, "_split_view", False)):
+                self.toggle_split_view()
+            if bool(layout.get("focus")) != bool(getattr(self, "_focus_mode", False)):
+                self.toggle_focus_mode()
+        except Exception:
+            pass
+
     def toggle_focus_mode(self, *_):
         self._focus_mode = not getattr(self, "_focus_mode", False)
         visible = not self._focus_mode
@@ -1772,6 +1794,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         except Exception:
             pass
         self._info("Focus mode " + ("on" if self._focus_mode else "off"))
+        self.send_layout()
 
     def _setup_tray(self):
         try:
@@ -2510,6 +2533,8 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             if event.get("type") == "presence":
                 self.refresh_team()
                 self._update_viewer_badges(event.get("sessions", []))
+            if event.get("type") == "layout":
+                self.apply_remote_layout(event.get("layout", {}))
         GLib.idle_add(apply_event)
 
     def _update_viewer_badges(self, sessions):

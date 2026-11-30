@@ -520,6 +520,12 @@ def create_app(db, state, ssh, sched):
                         "sessions": await db.list_sessions(wid),
                         "event": data,
                     }, exclude=ws)
+                elif kind == "layout":
+                    await db.save_layout(wid, data.get("layout", {}))
+                    await _broadcast_team(wid, {
+                        "type": "layout", "from": data.get("session_id", ""),
+                        "layout": data.get("layout", {}),
+                    }, exclude=ws)
                 elif kind in ("input", "cursor"):
                     await _broadcast_team(wid, data, exclude=ws)
         except WebSocketDisconnect:
