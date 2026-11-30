@@ -142,6 +142,15 @@ CREATE TABLE IF NOT EXISTS workspaces (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS share_links (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    token TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'viewer',
+    created_at TEXT NOT NULL,
+    expires_at TEXT NOT NULL DEFAULT ''
+);
+
 CREATE TABLE IF NOT EXISTS chat_messages (
     id TEXT PRIMARY KEY,
     workspace_id TEXT NOT NULL,
@@ -527,6 +536,34 @@ class Database:
         cur = await self.conn.execute("SELECT server_id FROM workspace_servers WHERE workspace_id=?", (wid,))
         rows = await cur.fetchall()
         return [r["server_id"] for r in rows]
+
+    # ---------- read-only share links ----------
+    async def create_share_link(self, wid: str, token: str, role: str = "viewer", ttl_hours: int = 168) -> dict:
+        import uuid
+        from datetime import datetime, timedelta
+        sid = uuid.uuid4().hex[:12]
+        now = datetime.utcnow()
+        item = {"id": sid, "workspace_id": wid, "token": token, "role": role,
+                "created_at": now.isoformat(), "expires_at": (now + timedelta(hours=ttl_hours)).isoformat()}
+        await self.conn.execute(
+            "INSERT INTO share_links (id,workspace_id,token,role,created_at,expires_at) VALUES (?,?,?,?,?,?)",
+            (item["id"], wid, token, role, item["created_at"], item["expires_at"]))
+        await self.conn.commit()
+        return item
+
+    async def get_share_link(self, token: str) -> dict | None:
+        cur = await self.conn.execute("SELECT * FROM share_links WHERE token=?", (token,))
+        r = await cur.fetchone()
+        if not r:
+            return None
+        item = dict(r)
+        if item["expires_at"] and item["expires_at"] < __import__("datetime").datetime.utcnow().isoformat():
+            return None
+        return item
+
+    async def list_share_links(self, wid: str) -> list[dict]:
+        cur = await self.conn.execute("SELECT * FROM share_links WHERE workspace_id=?", (wid,))
+        return [dict(r) for r in await cur.fetchall()]
 
     # ---------- team chat ----------
     async def add_chat(self, wid: str, user_id: str, message: str) -> dict:

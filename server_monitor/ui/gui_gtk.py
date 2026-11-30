@@ -2292,7 +2292,8 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         inv = Gtk.Button(label="Invite by email"); inv.connect("clicked", self.on_invite_email)
         exp_sec = Gtk.Button(label="Export secrets"); exp_sec.connect("clicked", self.on_export_secrets)
         imp_sec = Gtk.Button(label="Import secrets"); imp_sec.connect("clicked", self.on_import_secrets)
-        for w in (Gtk.Label(label="Share"), self.share_user_combo, self.share_role_combo, gw, rw, gh, rh, au, inv, exp_sec, imp_sec):
+        share_link = Gtk.Button(label="Share link"); share_link.connect("clicked", self.on_share_link)
+        for w in (Gtk.Label(label="Share"), self.share_user_combo, self.share_role_combo, gw, rw, gh, rh, au, inv, exp_sec, imp_sec, share_link):
             sharebox.pack_start(w, False, False, 0)
         box.pack_start(sharebox, False, False, 0)
         GLib.idle_add(self.refresh_share_users)
@@ -2524,6 +2525,19 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 self._error(str(res)); return
             self.refresh_credentials(); self.refresh_tunnels()
             self._info(f"Imported {res['credentials']} credentials, {res['tunnels']} tunnels")
+        self._async(do(), cb)
+
+    def on_share_link(self, *_):
+        wid = self._current_workspace_id()
+        if not wid or _DB is None:
+            self._error("Select a workspace first"); return
+        from ..core.security import new_token
+        async def do():
+            return await _DB.create_share_link(wid, new_token(), "viewer", 168)
+        def cb(res):
+            if isinstance(res, Exception):
+                self._error(str(res)); return
+            self._info(f"Read-only share link token: {res['token']} (expires {res['expires_at']})")
         self._async(do(), cb)
 
     def on_invite_email(self, *_):

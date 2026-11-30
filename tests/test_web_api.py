@@ -39,6 +39,35 @@ async def test_collab_api(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_share_links(tmp_path):
+    import server_monitor.config as config
+    old = config.DB_PATH
+    config.DB_PATH = tmp_path / "links.db"
+    try:
+        db = Database(str(config.DB_PATH)); await db.connect()
+        state = StateStore(); ssh = SSHManager(); sched = Scheduler(db, state, ssh)
+        from server_monitor.core.models import Workspace, User, Server, MetricSample
+        from server_monitor.core.auth import hash_password
+        w = Workspace(name="Team"); await db.add_workspace(w)
+        await db.add_user(User(username="owner", password_hash=hash_password("pw"), role="owner"))
+        s = Server(name="web", host="10.0.0.1"); await db.upsert_server(s)
+        await db.set_workspace_servers(w.id, [s.id])
+        await state.set_metric(s.id, MetricSample(server_id=s.id, cpu_percent=33.0))
+        app = create_app(db, state, ssh, sched)
+        from fastapi.testclient import TestClient
+        with TestClient(app) as c:
+            token = c.post("/api/auth/login", json={"username": "owner", "password": "pw"}).json()["token"]
+            h = {"Authorization": f"Bearer {token}"}
+            link = c.post(f"/api/workspaces/{w.id}/share-link", json={"ttl_hours": 1}, headers=h).json()
+            r = c.get(f"/api/shared/{link['token']}")
+            assert r.status_code == 200 and r.json()["servers"][0]["cpu"] == 33.0
+            assert c.get("/api/shared/invalid").status_code == 404
+        sched.stop(); ssh.close_all(); await db.close()
+    finally:
+        config.DB_PATH = old
+
+
+@pytest.mark.asyncio
 async def test_broadcast_permissions(tmp_path):
     import server_monitor.config as config
     old = config.DB_PATH

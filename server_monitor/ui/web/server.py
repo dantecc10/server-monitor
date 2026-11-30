@@ -214,6 +214,31 @@ def create_app(db, state, ssh, sched):
                            ",".join(payload.get("servers", [])), payload.get("command", ""))
         return {"results": result}
 
+    @app.post("/api/workspaces/{wid}/share-link")
+    async def create_share_link(wid: str, payload: dict, authorization: str | None = Header(None)):
+        user = await current_user(authorization)
+        if not user or not can(user.role, "manage_workspaces"):
+            raise HTTPException(403, "forbidden")
+        link = await db.create_share_link(wid, new_token(), "viewer", int(payload.get("ttl_hours", 168)))
+        await audit_action(user.username, "create_share_link", "workspace", wid, link["expires_at"])
+        return link
+
+    @app.get("/api/shared/{token}")
+    async def shared_dashboard(token: str):
+        link = await db.get_share_link(token)
+        if not link:
+            raise HTTPException(404, "invalid or expired link")
+        sids = await db.workspace_servers(link["workspace_id"])
+        servers = []
+        for sid in sids:
+            s = await db.get_server(sid)
+            if not s:
+                continue
+            m = await state.get_metric(sid)
+            servers.append({"name": s.name, "host": s.host, "status": s.status,
+                            "cpu": m.cpu_percent if m else None, "mem": m.mem_percent if m else None})
+        return {"workspace": link["workspace_id"], "servers": servers}
+
     @app.get("/api/workspaces/{wid}/chat")
     async def chat_history(wid: str):
         return {"messages": await db.list_chat(wid)}
