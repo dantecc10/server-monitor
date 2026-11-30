@@ -23,38 +23,6 @@ _STATE = None
 _SCHED = None
 
 
-def _run_backend():
-    import asyncio
-    global _DB, _STATE, _SCHED
-    loop = asyncio.new_event_loop()
-    asyncio.set_event_loop(loop)
-
-    async def main():
-        global _DB, _STATE, _SCHED
-        ensure_dirs()
-        _DB = Database(str(DB_PATH))
-        await _DB.connect()
-        _STATE = StateStore()
-        ssh = SSHManager()
-        _SCHED = Scheduler(_DB, _STATE, ssh)
-        await _SCHED.start()
-        while True:
-            await asyncio.sleep(3600)
-
-    loop.create_task(main())
-    loop.run_forever()
-
-
-def _coro(coro):
-    import asyncio
-    # use the running GLib/Main loop's asyncio? For simplicity, run in backend loop
-    # stored globally
-    loop = getattr(_run_backend, "loop", None)
-    if loop is None:
-        return None
-    return asyncio.run_coroutine_threadsafe(coro, loop)
-
-
 class GnomeWindow(Adw.ApplicationWindow):
     def __init__(self, app):
         super().__init__(application=app, title="Server Monitor")
