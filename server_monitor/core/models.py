@@ -85,6 +85,22 @@ class MaintenanceWindow:
 
 
 @dataclass
+class Credential:
+    id: str = field(default_factory=new_id)
+    name: str = ""
+    username: str = ""
+    host: str = ""
+    created_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "Credential":
+        return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
+
+
+@dataclass
 class Snippet:
     id: str = field(default_factory=new_id)
     name: str = ""

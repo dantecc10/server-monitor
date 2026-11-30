@@ -211,6 +211,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         if HAS_VTE:
             self._build_terminal_tab()
         self._build_snippets_tab()
+        self._build_credentials_tab()
 
         # Start backend thread
         t = threading.Thread(target=_start_backend, daemon=True)
@@ -411,6 +412,8 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             ("Font size (px)", "font_size", str(cfg.get("font_size", 11))),
             ("UI zoom %", "ui_zoom", str(cfg.get("ui_zoom", 100))),
             ("Terminal theme (Dracula/Nord/Solarized Dark/Gruvbox/One Dark)", "terminal_theme", str(cfg.get("terminal_theme", "Dracula"))),
+            ("SSH keepalive interval (s)", "ssh_keepalive_interval", str(cfg.get("ssh_keepalive_interval", 60))),
+            ("SSH keepalive count", "ssh_keepalive_count", str(cfg.get("ssh_keepalive_count", 3))),
             ("Reports enabled (true/false)", "report_enabled", str(cfg.get("report_enabled", False))),
             ("Report interval (hours)", "report_interval_hours", str(cfg.get("report_interval_hours", 24))),
             ("Report webhook URLs (comma)", "report_webhook_urls", str(cfg.get("report_webhook_urls", ""))),
@@ -439,7 +442,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
     def on_save_settings(self, *_):
         data = {k: v.get_text() for k, v in self.settings_entries.items()}
         # convert numeric/bool
-        for k in ("metrics_interval", "port_interval", "timeout", "retention_days", "report_interval_hours", "smtp_port", "slo_window_hours", "font_size", "ui_zoom"):
+        for k in ("metrics_interval", "port_interval", "timeout", "retention_days", "report_interval_hours", "smtp_port", "slo_window_hours", "font_size", "ui_zoom", "ssh_keepalive_interval", "ssh_keepalive_count"):
             try:
                 data[k] = int(data[k])
             except ValueError:
@@ -547,6 +550,90 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self.refresh_snippets()
         self._async(do(), cb)
 
+    def _build_credentials_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        info = Gtk.Label(label="Secrets are stored in the system keyring (not in the database)")
+        info.get_style_context().add_class("subtitle")
+        box.pack_start(info, False, False, 0)
+        self.cred_list = Gtk.ListBox()
+        scroll = Gtk.ScrolledWindow(); scroll.add(self.cred_list)
+        box.pack_start(scroll, True, True, 0)
+        btnbox = Gtk.Box(spacing=6)
+        add = Gtk.Button(label="Add credential"); add.connect("clicked", self.on_add_credential)
+        dele = Gtk.Button(label="Delete"); dele.connect("clicked", self.on_delete_credential)
+        apply = Gtk.Button(label="Apply to selected server"); apply.connect("clicked", self.on_apply_credential)
+        for b in (add, dele, apply):
+            btnbox.pack_start(b, False, False, 0)
+        box.pack_start(btnbox, False, False, 0)
+        self._add_tab(box, "Credentials")
+
+    def refresh_credentials(self):
+        if _DB is None: return
+        async def fetch(): return await _DB.list_credentials()
+        def cb(res):
+            if isinstance(res, Exception) or res is None: return
+            for c in list(self.cred_list.get_children()): self.cred_list.remove(c)
+            for c in res:
+                row = Gtk.ListBoxRow()
+                lbl = Gtk.Label(label=f"{c.name} — {c.username}@{c.host}", halign=Gtk.Align.START)
+                row.add(lbl); row._cred_id = c.id
+                self.cred_list.append(row)
+        self._async(fetch(), cb)
+
+    def on_add_credential(self, *_):
+        dlg = Gtk.Dialog(title="Add credential", transient_for=self, flags=0)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = dlg.get_content_area(); box.set_spacing(6); box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        e_name = Gtk.Entry(); e_user = Gtk.Entry(); e_host = Gtk.Entry(); e_pass = Gtk.Entry(); e_pass.set_visibility(False)
+        for lab, w in (("Name", e_name), ("Username", e_user), ("Host", e_host), ("Password", e_pass)):
+            hb = Gtk.Box(spacing=6); l = Gtk.Label(label=lab); l.set_size_request(100, -1); l.set_halign(Gtk.Align.START)
+            hb.pack_start(l, False, False, 0); hb.pack_start(w, True, True, 0); box.pack_start(hb, False, False, 0)
+        dlg.show_all(); resp = dlg.run()
+        if resp == Gtk.ResponseType.OK:
+            from ..core.models import Credential
+            import keyring
+            c = Credential(name=e_name.get_text(), username=e_user.get_text(), host=e_host.get_text())
+            dlg.destroy()
+            async def do():
+                keyring.set_password("server-monitor", c.id, e_pass.get_text())
+                await _DB.add_credential(c)
+            def cb(r):
+                if isinstance(r, Exception): self._error(str(r))
+                self.refresh_credentials()
+            self._async(do(), cb)
+        else:
+            dlg.destroy()
+
+    def on_delete_credential(self, *_):
+        sel = self.cred_list.get_selected_row()
+        if sel is None: return
+        cid = getattr(sel, "_cred_id", None)
+        if not cid: return
+        import keyring
+        async def do():
+            await _DB.delete_credential(cid)
+            try: keyring.delete_password("server-monitor", cid)
+            except Exception: pass
+        def cb(r): self.refresh_credentials()
+        self._async(do(), cb)
+
+    def on_apply_credential(self, *_):
+        sel = self.cred_list.get_selected_row()
+        sid = self._selected_server
+        if sel is None or not sid or _DB is None:
+            self._error("Select a credential and a server"); return
+        cid = getattr(sel, "_cred_id", None)
+        import keyring
+        pwd = keyring.get_password("server-monitor", cid) or ""
+        async def do():
+            s = await _DB.get_server(sid)
+            if s:
+                s.password = pwd
+                await _DB.upsert_server(s)
+        def cb(r): self._info("Credential applied to server")
+        self._async(do(), cb)
+
     def on_run_snippet(self, *_):
         sid = getattr(self, "_selected_snippet", None)
         if not sid or not HAS_VTE:
@@ -579,23 +666,39 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             return
         argv = ["/bin/bash"]
         title = "local shell"
+        envv = None
         if server_id and _DB is not None:
             def create(s):
+                nonlocal argv, title, envv
                 if s is None:
                     return
-                cmd = ["ssh", "-tt", "-p", str(s.ssh_port)]
+                try:
+                    from ..config import load_json_config
+                    cfgk = load_json_config()
+                    ka = int(cfgk.get("ssh_keepalive_interval", 60))
+                    kc = int(cfgk.get("ssh_keepalive_count", 3))
+                except Exception:
+                    ka, kc = 60, 3
+                cmd = ["ssh", "-tt", "-p", str(s.ssh_port),
+                       "-o", f"ServerAliveInterval={ka}", "-o", f"ServerAliveCountMax={kc}"]
+                envv = None
                 if s.auth_type.value == "key" and s.key_path:
                     cmd += ["-i", s.key_path]
+                elif s.auth_type.value == "password" and s.password:
+                    cmd = ["sshpass", "-e"] + cmd
+                    import os
+                    env = os.environ.copy()
+                    env["SSHPASS"] = s.password
+                    envv = [f"{k}={v}" for k, v in env.items()]
                 cmd.append(f"{s.username}@{s.host}" if s.username else s.host)
-                nonlocal argv, title
                 argv = cmd
                 title = f"SSH {s.name}"
-                self._spawn_terminal(argv, title, server_id)
+                self._spawn_terminal(argv, title, server_id, envv)
             self._async(_DB.get_server(server_id), lambda s: create(s) if not isinstance(s, Exception) else None)
         else:
             self._spawn_terminal(argv, title, server_id)
 
-    def _spawn_terminal(self, argv, title, server_id=None):
+    def _spawn_terminal(self, argv, title, server_id=None, envv=None):
         term = Vte.Terminal()
         try:
             from ..config import load_json_config
@@ -608,13 +711,26 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             pass
         term.set_scrollback_lines(10000)
         try:
-            term.spawn_sync(Vte.PtyFlags.DEFAULT, None, argv, None,
+            term.spawn_sync(Vte.PtyFlags.DEFAULT, None, argv, envv,
                             GLib.SpawnFlags.DO_NOT_REAP_CHILD, None, None)
         except Exception as e:
             self._error(f"Terminal spawn failed: {e}")
             return
+        tabbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         label = Gtk.Label(label=title)
-        self.term_notebook.append_page(term, label)
+        close = Gtk.Button(label="×")
+        close.set_relief(Gtk.ReliefStyle.NONE)
+        close.set_tooltip_text("Close terminal")
+        def on_close(*_):
+            self.term_notebook.remove_page(self.term_notebook.page_num(term))
+            if server_id and server_id in getattr(self, "server_terminals", {}):
+                self.server_terminals.pop(server_id, None)
+            term.destroy()
+        close.connect("clicked", on_close)
+        tabbox.pack_start(label, True, True, 0)
+        tabbox.pack_start(close, False, False, 0)
+        tabbox.show_all()
+        self.term_notebook.append_page(term, tabbox)
         self.term_notebook.set_current_page(-1)
         term.show_all()
         self._last_term = term
@@ -682,6 +798,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 self._refresh_selected()
             self._refresh_alerts()
             self.refresh_snippets()
+            self.refresh_credentials()
 
         self._async(fetch(), cb)
         return True

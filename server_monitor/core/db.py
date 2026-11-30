@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 import aiosqlite
 
-from .models import Server, PortGroup, Port, MetricSample, PortCheck, Alert, AuthType, MaintenanceWindow, ServerTemplate, Snippet
+from .models import Server, PortGroup, Port, MetricSample, PortCheck, Alert, AuthType, MaintenanceWindow, ServerTemplate, Snippet, Credential
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS servers (
@@ -115,6 +115,14 @@ CREATE TABLE IF NOT EXISTS maintenance_windows (
 );
 
 CREATE INDEX IF NOT EXISTS idx_maint_server ON maintenance_windows(server_id, start, end);
+
+CREATE TABLE IF NOT EXISTS credentials (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    username TEXT NOT NULL DEFAULT '',
+    host TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS snippets (
     id TEXT PRIMARY KEY,
@@ -292,6 +300,24 @@ class Database:
     async def delete_template(self, tid: str) -> None:
         await self.conn.execute("DELETE FROM server_templates WHERE id=?", (tid,))
         await self.conn.commit()
+
+    # ---------- credentials (metadata only; secrets in keyring) ----------
+    async def add_credential(self, c: Credential) -> None:
+        await self.conn.execute(
+            "INSERT INTO credentials (id,name,username,host,created_at) VALUES (?,?,?,?,?)",
+            (c.id, c.name, c.username, c.host, c.created_at),
+        )
+        await self.conn.commit()
+
+    async def delete_credential(self, cid: str) -> None:
+        await self.conn.execute("DELETE FROM credentials WHERE id=?", (cid,))
+        await self.conn.commit()
+
+    async def list_credentials(self) -> list[Credential]:
+        cur = await self.conn.execute("SELECT * FROM credentials ORDER BY name")
+        rows = await cur.fetchall()
+        return [Credential(id=r["id"], name=r["name"], username=r["username"],
+                           host=r["host"], created_at=r["created_at"]) for r in rows]
 
     # ---------- snippets ----------
     async def add_snippet(self, s: Snippet) -> None:
