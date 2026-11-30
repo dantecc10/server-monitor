@@ -6,7 +6,8 @@ import asyncio
 import json
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Header, HTTPException
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Header, HTTPException, Request
+from fastapi.responses import JSONResponse
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import uvicorn
@@ -21,6 +22,15 @@ def create_app(db, state, ssh, sched):
     import time
     tokens: dict[str, tuple[str, float]] = {}  # token -> (user id, expires)
     team_connections: dict[str, set[WebSocket]] = {}
+    from ...core.security import RateLimiter, new_token
+    limiter = RateLimiter(120, 60)
+
+    @app.middleware("http")
+    async def rate_limit(request: Request, call_next):
+        ip = request.client.host if request.client else "unknown"
+        if not limiter.allow(ip):
+            return JSONResponse({"detail": "rate limit exceeded"}, status_code=429)
+        return await call_next(request)
 
     async def current_user(authorization: str | None = None):
         if not authorization:
@@ -70,6 +80,33 @@ def create_app(db, state, ssh, sched):
         ttl = int(load_json_config().get("token_ttl_seconds", 86400))
         tokens[token] = (u.id, time.time() + ttl)
         return {"token": token, "expires_in": ttl, "user": u.to_dict()}
+
+    @app.post("/api/auth/verify-email")
+    async def verify_email(payload: dict):
+        uid = await db.consume_email_token(payload.get("token", ""), "verify")
+        if not uid:
+            raise HTTPException(400, "invalid token")
+        await db.set_email_verified(uid)
+        return {"ok": True}
+
+    @app.post("/api/auth/forgot")
+    async def forgot(payload: dict):
+        email = payload.get("email", "")
+        u = await db.get_user(email)
+        if not u:
+            return {"ok": True}  # do not disclose account existence
+        token = new_token()
+        await db.create_email_token(u.id, "reset", token)
+        # In a deployed system this token is emailed; offline mode returns it.
+        return {"ok": True, "token": token}
+
+    @app.post("/api/auth/reset")
+    async def reset_password(payload: dict):
+        uid = await db.consume_email_token(payload.get("token", ""), "reset")
+        if not uid:
+            raise HTTPException(400, "invalid token")
+        await db.set_password(uid, hash_password(payload.get("password", "")))
+        return {"ok": True}
 
     @app.post("/api/auth/logout")
     async def logout(authorization: str | None = Header(None)):

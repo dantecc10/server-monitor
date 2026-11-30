@@ -4,6 +4,7 @@ import pytest
 
 from server_monitor.config import DB_PATH
 from server_monitor.core.db import Database
+from server_monitor.core.security import RateLimiter, new_token
 from server_monitor.core.state import StateStore
 from server_monitor.core.ssh import SSHManager
 from server_monitor.core.scheduler import Scheduler
@@ -32,6 +33,37 @@ async def test_collab_api(tmp_path):
             r = c.post("/api/workspaces", json={"name": "NOC", "owner_id": "x", "servers": []})
             assert r.status_code == 200
             assert c.get("/api/workspaces").json()[0]["name"] == "NOC"
+        sched.stop(); ssh.close_all(); await db.close()
+    finally:
+        config.DB_PATH = old
+
+
+@pytest.mark.asyncio
+async def test_email_verification_recovery_and_rate_limit(tmp_path):
+    import server_monitor.config as config
+    old = config.DB_PATH
+    config.DB_PATH = tmp_path / "sec.db"
+    try:
+        db = Database(str(config.DB_PATH))
+        await db.connect()
+        state = StateStore(); ssh = SSHManager(); sched = Scheduler(db, state, ssh)
+        app = create_app(db, state, ssh, sched)
+        from fastapi.testclient import TestClient
+        with TestClient(app) as c:
+            r = c.post("/api/auth/register", json={"username": "u", "email": "u@example.org", "password": "pw"})
+            assert r.status_code == 200
+            u = await db.get_user("u")
+            assert u.email_verified is False
+            token = new_token()
+            await db.create_email_token(u.id, "verify", token)
+            assert c.post("/api/auth/verify-email", json={"token": token}).status_code == 200
+            assert (await db.get_user("u")).email_verified is True
+            token2 = new_token()
+            await db.create_email_token(u.id, "reset", token2)
+            assert c.post("/api/auth/reset", json={"token": token2, "password": "newpw"}).status_code == 200
+            assert c.post("/api/auth/login", json={"username": "u", "password": "newpw"}).status_code == 200
+            lim = RateLimiter(2, 60)
+            assert lim.allow("ip") and lim.allow("ip") and not lim.allow("ip")
         sched.stop(); ssh.close_all(); await db.close()
     finally:
         config.DB_PATH = old

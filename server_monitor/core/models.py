@@ -90,6 +90,7 @@ class User:
     id: str = field(default_factory=new_id)
     username: str = ""
     email: str = ""
+    email_verified: bool = False
     password_hash: str = ""
     role: str = "viewer"          # owner / admin / viewer
     created_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())

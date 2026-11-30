@@ -165,8 +165,14 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         hb.pack_start(sftp_btn)
 
         split_view_btn = Gtk.Button(label="Split view")
+        split_view_btn.set_tooltip_text("Split terminal into a bottom pane")
         split_view_btn.connect("clicked", lambda *_: self.toggle_split_view())
         hb.pack_start(split_view_btn)
+
+        help_btn = Gtk.Button(label="?")
+        help_btn.set_tooltip_text("Keyboard shortcuts (F1)")
+        help_btn.connect("clicked", lambda *_: self.show_shortcuts())
+        hb.pack_start(help_btn)
 
         self.search_entry = Gtk.SearchEntry()
         self.search_entry.set_placeholder_text("Filter servers...")
@@ -187,9 +193,17 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         hb.pack_end(web_btn)
 
         # Main paned
+        root_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        self.add(root_box)
+
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
         self.main_paned = paned
-        self.add(paned)
+        root_box.pack_start(paned, True, True, 0)
+
+        self.statusbar = Gtk.Statusbar()
+        self.status_context = self.statusbar.get_context_id("main")
+        self.statusbar.push(self.status_context, "Ready")
+        root_box.pack_start(self.statusbar, False, False, 0)
 
         # Sidebar
         sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -609,7 +623,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 row = Gtk.ListBoxRow()
                 lbl = Gtk.Label(label=f"{s.name}: {s.command}", halign=Gtk.Align.START)
                 row.add(lbl); row._snippet_id = s.id
-                self.snippet_list.append(row)
+                self.snippet_list.add(row)
         self._async(fetch(), cb)
 
     def on_snippet_selected(self, listbox, row):
@@ -675,7 +689,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 row = Gtk.ListBoxRow()
                 lbl = Gtk.Label(label=f"{c.name} — {c.username}@{c.host}", halign=Gtk.Align.START)
                 row.add(lbl); row._cred_id = c.id
-                self.cred_list.append(row)
+                self.cred_list.add(row)
         self._async(fetch(), cb)
 
     def on_add_credential(self, *_):
@@ -1605,6 +1619,9 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 self.notebook.set_current_page(5)
                 self.cmdline.grab_focus()
             return True
+        if event.keyval == Gdk.KEY_F1:
+            self.show_shortcuts()
+            return True
         if event.keyval == Gdk.KEY_F11:
             if self.is_fullscreen():
                 self.unfullscreen()
@@ -1681,6 +1698,29 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 await _DB.save_layout(wid, layout)
             self._async(save(), lambda r: None)
         self._info("Split view " + ("on" if self._split_view else "off"))
+
+    def show_shortcuts(self, *_):
+        shortcuts = [
+            ("Ctrl+K", "Barra de comandos"),
+            ("Ctrl+F", "Focus mode"),
+            ("Ctrl+R", "Refrescar"),
+            ("Ctrl+A", "Reconocer alertas"),
+            ("Ctrl+Space", "Autocompletado terminal"),
+            ("F1", "Esta ayuda"),
+            ("F11", "Pantalla completa"),
+            ("Clic derecho", "Menús contextuales"),
+        ]
+        dlg = Gtk.Dialog(title="Atajos de teclado", transient_for=self, flags=0)
+        dlg.add_buttons(Gtk.STOCK_CLOSE, Gtk.ResponseType.CLOSE)
+        box = dlg.get_content_area(); box.set_spacing=6; box.set_margin_top(10); box.set_margin_start(10); box.set_margin_end(10)
+        for key, desc in shortcuts:
+            hb = Gtk.Box(spacing=10)
+            l = Gtk.Label(label=key); l.set_width_chars(14); l.set_halign(Gtk.Align.START)
+            l.get_style_context().add_class("title")
+            hb.pack_start(l, False, False, 0)
+            hb.pack_start(Gtk.Label(label=desc, halign=Gtk.Align.START), True, True, 0)
+            box.pack_start(hb, False, False, 0)
+        dlg.set_default_size(400, 320); dlg.show_all(); dlg.run(); dlg.destroy()
 
     def toggle_focus_mode(self, *_):
         self._focus_mode = not getattr(self, "_focus_mode", False)
@@ -1954,7 +1994,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 row = Gtk.ListBoxRow()
                 lbl = Gtk.Label(label=f"{t.name} [{t.kind}] {t.local_port}→{t.remote_host}:{t.remote_port} ({active})", halign=Gtk.Align.START)
                 row.add(lbl); row._tunnel_id = t.id
-                self.tunnel_list.append(row)
+                self.tunnel_list.add(row)
         self._async(fetch(), cb)
 
     def on_add_tunnel(self, *_):
@@ -2067,7 +2107,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 row = Gtk.ListBoxRow()
                 lbl = Gtk.Label(label=cmd, halign=Gtk.Align.START)
                 row.add(lbl)
-                self.history_list.append(row)
+                self.history_list.add(row)
         self._async(fetch(), cb)
 
     def on_clear_history(self, *_):
@@ -2201,7 +2241,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 row = Gtk.ListBoxRow()
                 lbl = Gtk.Label(label=f"{s['user_id']} — {s['view']} / {s['server_id'] or '—'}", halign=Gtk.Align.START)
                 row.add(lbl)
-                self.team_list.append(row)
+                self.team_list.add(row)
         self._async(fetch(), cb)
 
     def on_join_team(self, *_):
@@ -2453,8 +2493,12 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         md.run(); md.destroy()
 
     def _info(self, msg):
-        md = Gtk.MessageDialog(self, 0, Gtk.MessageType.INFO, Gtk.ButtonsType.OK, msg)
-        md.run(); md.destroy()
+        if hasattr(self, "statusbar"):
+            self.statusbar.pop(self.status_context)
+            self.statusbar.push(self.status_context, str(msg))
+        else:
+            md = Gtk.MessageDialog(self, 0, Gtk.MessageType.INFO, Gtk.ButtonsType.OK, msg)
+            md.run(); md.destroy()
 
 
 class AddServerDialog(Gtk.Dialog):

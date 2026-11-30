@@ -127,6 +127,7 @@ CREATE TABLE IF NOT EXISTS users (
     id TEXT PRIMARY KEY,
     username TEXT NOT NULL UNIQUE,
     email TEXT NOT NULL DEFAULT '',
+    email_verified INTEGER NOT NULL DEFAULT 0,
     password_hash TEXT NOT NULL,
     role TEXT NOT NULL DEFAULT 'viewer',
     created_at TEXT NOT NULL
@@ -139,6 +140,15 @@ CREATE TABLE IF NOT EXISTS workspaces (
     owner_id TEXT NOT NULL DEFAULT '',
     layout_json TEXT NOT NULL DEFAULT '{}',
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS email_tokens (
+    id TEXT PRIMARY KEY,
+    user_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    token TEXT NOT NULL,
+    created_at TEXT NOT NULL,
+    used_at TEXT
 );
 
 CREATE TABLE IF NOT EXISTS workspace_shares (
@@ -240,7 +250,8 @@ class Database:
         for col, ddl in (("client", "ALTER TABLE servers ADD COLUMN client TEXT NOT NULL DEFAULT ''"),
                          ("inventory", "ALTER TABLE servers ADD COLUMN inventory TEXT NOT NULL DEFAULT ''"),
                          ("jump_host", "ALTER TABLE servers ADD COLUMN jump_host TEXT NOT NULL DEFAULT ''"),
-                         ("email", "ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''")):
+                         ("email", "ALTER TABLE users ADD COLUMN email TEXT NOT NULL DEFAULT ''"),
+                         ("email_verified", "ALTER TABLE users ADD COLUMN email_verified INTEGER NOT NULL DEFAULT 0")):
             try:
                 await self._conn.execute(ddl)
             except Exception:
@@ -406,8 +417,8 @@ class Database:
     # ---------- users / workspaces (offline collaboration groundwork) ----------
     async def add_user(self, u: User) -> None:
         await self.conn.execute(
-            "INSERT INTO users (id,username,email,password_hash,role,created_at) VALUES (?,?,?,?,?,?)",
-            (u.id, u.username, u.email, u.password_hash, u.role, u.created_at),
+            "INSERT INTO users (id,username,email,email_verified,password_hash,role,created_at) VALUES (?,?,?,?,?,?,?)",
+            (u.id, u.username, u.email, int(u.email_verified), u.password_hash, u.role, u.created_at),
         )
         await self.conn.commit()
 
@@ -417,16 +428,46 @@ class Database:
         if not r:
             return None
         return User(id=r["id"], username=r["username"], email=(r["email"] if "email" in r.keys() else ""),
+                    email_verified=bool(r["email_verified"]) if "email_verified" in r.keys() else False,
                     password_hash=r["password_hash"], role=r["role"], created_at=r["created_at"])
 
     async def list_users(self) -> list[User]:
         cur = await self.conn.execute("SELECT * FROM users ORDER BY username")
         rows = await cur.fetchall()
         return [User(id=r["id"], username=r["username"], email=(r["email"] if "email" in r.keys() else ""),
+                     email_verified=bool(r["email_verified"]) if "email_verified" in r.keys() else False,
                      password_hash=r["password_hash"], role=r["role"], created_at=r["created_at"]) for r in rows]
 
     async def delete_user(self, uid: str) -> None:
         await self.conn.execute("DELETE FROM users WHERE id=?", (uid,))
+        await self.conn.commit()
+
+    async def create_email_token(self, user_id: str, kind: str, token: str) -> None:
+        import uuid
+        await self.conn.execute(
+            "INSERT INTO email_tokens (id,user_id,kind,token,created_at) VALUES (?,?,?,?,?)",
+            (uuid.uuid4().hex[:12], user_id, kind, token, __import__("datetime").datetime.utcnow().isoformat()),
+        )
+        await self.conn.commit()
+
+    async def consume_email_token(self, token: str, kind: str) -> str | None:
+        cur = await self.conn.execute(
+            "SELECT user_id FROM email_tokens WHERE token=? AND kind=? AND used_at IS NULL", (token, kind))
+        r = await cur.fetchone()
+        if not r:
+            return None
+        await self.conn.execute(
+            "UPDATE email_tokens SET used_at=? WHERE token=?",
+            (__import__("datetime").datetime.utcnow().isoformat(), token))
+        await self.conn.commit()
+        return r["user_id"]
+
+    async def set_email_verified(self, uid: str) -> None:
+        await self.conn.execute("UPDATE users SET email_verified=1 WHERE id=?", (uid,))
+        await self.conn.commit()
+
+    async def set_password(self, uid: str, password_hash: str) -> None:
+        await self.conn.execute("UPDATE users SET password_hash=? WHERE id=?", (password_hash, uid))
         await self.conn.commit()
 
     async def add_workspace(self, w: Workspace) -> None:
