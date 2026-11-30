@@ -19,6 +19,7 @@ This project is licensed under the **GNU General Public License v3.0** (GPL-3.0)
 - CSV/JSON export and scheduled reports (webhook/email).
 - GTK GUI, GNOME/libadwaita UI, COSMIC-inspired UI, web dashboard, Textual TUI.
 - Embedded SSH terminal (VTE) with multi-tab, themes (Dracula, Nord, Solarized, Gruvbox, One Dark).
+- Snippets ejecutables en terminal y explorador SFTP (subir/descargar/navegar).
 - Kiosk mode, command bar (Ctrl+K), filters, themes (dark/light/high-contrast).
 - Docker support and AppImage packaging (GitHub Actions).
 

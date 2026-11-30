@@ -85,6 +85,23 @@ class MaintenanceWindow:
 
 
 @dataclass
+class Snippet:
+    id: str = field(default_factory=new_id)
+    name: str = ""
+    command: str = ""
+    description: str = ""
+    tags: list[str] = field(default_factory=list)
+    created_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "Snippet":
+        return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
+
+
+@dataclass
 class ServerTemplate:
     id: str = field(default_factory=new_id)
     name: str = ""

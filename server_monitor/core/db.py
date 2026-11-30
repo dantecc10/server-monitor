@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 import aiosqlite
 
-from .models import Server, PortGroup, Port, MetricSample, PortCheck, Alert, AuthType, MaintenanceWindow, ServerTemplate
+from .models import Server, PortGroup, Port, MetricSample, PortCheck, Alert, AuthType, MaintenanceWindow, ServerTemplate, Snippet
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS servers (
@@ -115,6 +115,15 @@ CREATE TABLE IF NOT EXISTS maintenance_windows (
 );
 
 CREATE INDEX IF NOT EXISTS idx_maint_server ON maintenance_windows(server_id, start, end);
+
+CREATE TABLE IF NOT EXISTS snippets (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    command TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    tags TEXT NOT NULL DEFAULT '[]',
+    created_at TEXT NOT NULL
+);
 
 CREATE TABLE IF NOT EXISTS offline_queue (
     id TEXT PRIMARY KEY,
@@ -283,6 +292,31 @@ class Database:
     async def delete_template(self, tid: str) -> None:
         await self.conn.execute("DELETE FROM server_templates WHERE id=?", (tid,))
         await self.conn.commit()
+
+    # ---------- snippets ----------
+    async def add_snippet(self, s: Snippet) -> None:
+        await self.conn.execute(
+            "INSERT INTO snippets (id,name,command,description,tags,created_at) VALUES (?,?,?,?,?,?)",
+            (s.id, s.name, s.command, s.description, json.dumps(s.tags), s.created_at),
+        )
+        await self.conn.commit()
+
+    async def update_snippet(self, s: Snippet) -> None:
+        await self.conn.execute(
+            "UPDATE snippets SET name=?,command=?,description=?,tags=? WHERE id=?",
+            (s.name, s.command, s.description, json.dumps(s.tags), s.id),
+        )
+        await self.conn.commit()
+
+    async def delete_snippet(self, sid: str) -> None:
+        await self.conn.execute("DELETE FROM snippets WHERE id=?", (sid,))
+        await self.conn.commit()
+
+    async def list_snippets(self) -> list[Snippet]:
+        cur = await self.conn.execute("SELECT * FROM snippets ORDER BY name")
+        rows = await cur.fetchall()
+        return [Snippet(id=r["id"], name=r["name"], command=r["command"], description=r["description"],
+                        tags=json.loads(r["tags"] or "[]"), created_at=r["created_at"]) for r in rows]
 
     # ---------- offline queue ----------
     async def enqueue(self, op: str, payload: dict) -> None:

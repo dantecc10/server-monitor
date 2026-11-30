@@ -12,7 +12,7 @@ from fastapi.staticfiles import StaticFiles
 import uvicorn
 
 from ...config import DEFAULT_SYSTEM_PORTS
-from ...core.models import Server, PortGroup, Port, AuthType, MaintenanceWindow, ServerTemplate
+from ...core.models import Server, PortGroup, Port, AuthType, MaintenanceWindow, ServerTemplate, Snippet
 
 
 def create_app(db, state, ssh, sched):
@@ -128,6 +128,21 @@ def create_app(db, state, ssh, sched):
             return json.loads(s.inventory) if s.inventory else {}
         except Exception:
             return {"raw": s.inventory}
+
+    @app.get("/api/snippets")
+    async def list_snippets():
+        return [s.to_dict() for s in await db.list_snippets()]
+
+    @app.post("/api/snippets")
+    async def add_snippet(payload: dict):
+        s = Snippet(**{k: v for k, v in payload.items() if k in Snippet.__dataclass_fields__})
+        await db.add_snippet(s)
+        return s.to_dict()
+
+    @app.delete("/api/snippets/{sid}")
+    async def delete_snippet(sid: str):
+        await db.delete_snippet(sid)
+        return {"ok": True}
 
     @app.get("/api/templates")
     async def list_templates():

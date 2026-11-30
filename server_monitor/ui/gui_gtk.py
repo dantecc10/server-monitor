@@ -159,6 +159,10 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         term_btn.connect("clicked", lambda *_: self.open_terminal())
         hb.pack_start(term_btn)
 
+        sftp_btn = Gtk.Button(label="SFTP")
+        sftp_btn.connect("clicked", lambda *_: self.on_sftp())
+        hb.pack_start(sftp_btn)
+
         self.search_entry = Gtk.SearchEntry()
         self.search_entry.set_placeholder_text("Filter servers...")
         self.search_entry.connect("search-changed", lambda *_: self.refresh())
@@ -206,6 +210,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         self._build_settings_tab()
         if HAS_VTE:
             self._build_terminal_tab()
+        self._build_snippets_tab()
 
         # Start backend thread
         t = threading.Thread(target=_start_backend, daemon=True)
@@ -459,6 +464,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self._error(str(e))
 
     def _build_terminal_tab(self):
+        self.server_terminals = {}
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
         box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
         btnbox = Gtk.Box(spacing=6)
@@ -473,6 +479,99 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         self.term_notebook.set_scrollable(True)
         box.pack_start(self.term_notebook, True, True, 0)
         self._add_tab(box, "Terminal")
+
+    def _build_snippets_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        self.snippet_list = Gtk.ListBox()
+        self.snippet_list.connect("row-selected", self.on_snippet_selected)
+        scroll = Gtk.ScrolledWindow(); scroll.add(self.snippet_list)
+        box.pack_start(scroll, True, True, 0)
+        btnbox = Gtk.Box(spacing=6)
+        add = Gtk.Button(label="Add snippet"); add.connect("clicked", self.on_add_snippet)
+        run = Gtk.Button(label="Run in terminal"); run.connect("clicked", self.on_run_snippet)
+        dele = Gtk.Button(label="Delete"); dele.connect("clicked", self.on_delete_snippet)
+        for b in (add, run, dele):
+            btnbox.pack_start(b, False, False, 0)
+        box.pack_start(btnbox, False, False, 0)
+        self._add_tab(box, "Snippets")
+
+    def refresh_snippets(self):
+        if _DB is None:
+            return
+        async def fetch():
+            return await _DB.list_snippets()
+        def cb(res):
+            if isinstance(res, Exception) or res is None:
+                return
+            for child in list(self.snippet_list.get_children()):
+                self.snippet_list.remove(child)
+            for s in res:
+                row = Gtk.ListBoxRow()
+                lbl = Gtk.Label(label=f"{s.name}: {s.command}", halign=Gtk.Align.START)
+                row.add(lbl); row._snippet_id = s.id
+                self.snippet_list.append(row)
+        self._async(fetch(), cb)
+
+    def on_snippet_selected(self, listbox, row):
+        self._selected_snippet = getattr(row, "_snippet_id", None)
+
+    def on_add_snippet(self, *_):
+        dlg = Gtk.Dialog(title="Add snippet", transient_for=self, flags=0)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = dlg.get_content_area(); box.set_spacing(6); box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        e_name = Gtk.Entry(); e_cmd = Gtk.Entry(); e_desc = Gtk.Entry()
+        for lab, w in (("Name", e_name), ("Command", e_cmd), ("Description", e_desc)):
+            hb = Gtk.Box(spacing=6); l = Gtk.Label(label=lab); l.set_size_request(120, -1); l.set_halign(Gtk.Align.START)
+            hb.pack_start(l, False, False, 0); hb.pack_start(w, True, True, 0); box.pack_start(hb, False, False, 0)
+        dlg.show_all(); resp = dlg.run()
+        if resp == Gtk.ResponseType.OK:
+            from ..core.models import Snippet
+            s = Snippet(name=e_name.get_text(), command=e_cmd.get_text(), description=e_desc.get_text())
+            dlg.destroy()
+            async def do():
+                await _DB.add_snippet(s)
+            def cb(r):
+                self.refresh_snippets()
+            self._async(do(), cb)
+        else:
+            dlg.destroy()
+
+    def on_delete_snippet(self, *_):
+        sid = getattr(self, "_selected_snippet", None)
+        if not sid: return
+        async def do():
+            await _DB.delete_snippet(sid)
+        def cb(r):
+            self._selected_snippet = None
+            self.refresh_snippets()
+        self._async(do(), cb)
+
+    def on_run_snippet(self, *_):
+        sid = getattr(self, "_selected_snippet", None)
+        if not sid or not HAS_VTE:
+            self._error("Select a snippet (VTE required)"); return
+        async def fetch():
+            return await _DB.list_snippets()
+        def cb(res):
+            if isinstance(res, Exception) or res is None: return
+            snippet = next((s for s in res if s.id == sid), None)
+            if not snippet: return
+            term = self.server_terminals.get(self._selected_server) if hasattr(self, "server_terminals") else None
+            if term is None:
+                self.open_terminal(self._selected_server)
+                def retry(attempt=0):
+                    t = getattr(self, "_last_term", None)
+                    if t is not None:
+                        t.feed_child((snippet.command + "\n").encode())
+                        self.notebook.set_current_page(5)
+                        return False
+                    return attempt < 10
+                GLib.timeout_add(300, retry)
+            else:
+                term.feed_child((snippet.command + "\n").encode())
+                self.notebook.set_current_page(5)
+        self._async(fetch(), cb)
 
     def open_terminal(self, server_id=None):
         if not HAS_VTE:
@@ -491,12 +590,12 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 nonlocal argv, title
                 argv = cmd
                 title = f"SSH {s.name}"
-                self._spawn_terminal(argv, title)
+                self._spawn_terminal(argv, title, server_id)
             self._async(_DB.get_server(server_id), lambda s: create(s) if not isinstance(s, Exception) else None)
         else:
-            self._spawn_terminal(argv, title)
+            self._spawn_terminal(argv, title, server_id)
 
-    def _spawn_terminal(self, argv, title):
+    def _spawn_terminal(self, argv, title, server_id=None):
         term = Vte.Terminal()
         try:
             from ..config import load_json_config
@@ -518,6 +617,9 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         self.term_notebook.append_page(term, label)
         self.term_notebook.set_current_page(-1)
         term.show_all()
+        self._last_term = term
+        if server_id:
+            self.server_terminals[server_id] = term
         self.notebook.set_current_page(5 if HAS_VTE else 4)
 
     # ---------- refresh ----------
@@ -579,6 +681,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             if self._selected_server:
                 self._refresh_selected()
             self._refresh_alerts()
+            self.refresh_snippets()
 
         self._async(fetch(), cb)
         return True
@@ -788,6 +891,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             ("Export metrics JSON", lambda *_: self.on_export_server("json")),
             ("Test connection", self.on_test_connection),
             ("Open terminal", lambda *_: self.open_terminal(self._selected_server)),
+            ("Browse files (SFTP)", lambda *_: self.on_sftp()),
             ("Acknowledge all alerts", self.on_ack_alert),
         ]
         for label, cb in items:
@@ -1164,6 +1268,106 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             def cb(r):
                 self._info("Maintenance window created")
             self._async(do(), cb)
+        dlg.destroy()
+
+    def on_sftp(self, *_):
+        sid = self._selected_server
+        if not sid or _DB is None:
+            self._error("Select a server first"); return
+        dlg = Gtk.Dialog(title="SFTP Browser", transient_for=self, flags=0)
+        dlg.add_buttons(Gtk.STOCK_CLOSE, Gtk.ResponseType.CLOSE)
+        dlg.set_default_size(700, 450)
+        box = dlg.get_content_area(); box.set_spacing=6; box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+
+        path_entry = Gtk.Entry(); path_entry.set_text("/")
+        store = Gtk.ListStore(str, str, str)
+        tree = Gtk.TreeView(model=store)
+        for i, t in enumerate(("Name", "Type", "Size")):
+            tree.append_column(Gtk.TreeViewColumn(t, Gtk.CellRendererText(), text=i))
+        scroll = Gtk.ScrolledWindow(); scroll.add(tree)
+        up = Gtk.Button(label="↑ Up")
+        download = Gtk.Button(label="Download")
+        upload = Gtk.Button(label="Upload")
+        hbox = Gtk.Box(spacing=6)
+        for b in (up, download, upload):
+            hbox.pack_start(b, False, False, 0)
+        box.pack_start(path_entry, False, False, 0)
+        box.pack_start(scroll, True, True, 0)
+        box.pack_start(hbox, False, False, 0)
+
+        state = {"sftp": None, "conn": None}
+
+        def list_path(path):
+            async def do():
+                s = await _DB.get_server(sid)
+                if s is None: return []
+                from .core.ssh import SSHConnection
+                conn = SSHConnection(s)
+                def work():
+                    conn.connect()
+                    sftp = conn.client.open_sftp()
+                    state["sftp"] = sftp; state["conn"] = conn
+                    items = []
+                    for f in sftp.listdir_attr(path):
+                        import stat
+                        t = "dir" if stat.S_ISDIR(f.st_mode) else "file"
+                        items.append((f.filename, t, str(f.st_size)))
+                    return items
+                return await asyncio.to_thread(work)
+            def cb(res):
+                if isinstance(res, Exception):
+                    self._error(str(res)); return
+                store.clear()
+                for it in res: store.append(list(it))
+            self._async(do(), cb)
+
+        def on_up(*_):
+            p = path_entry.get_text().rstrip("/")
+            parent = "/".join(p.split("/")[:-1]) or "/"
+            path_entry.set_text(parent or "/")
+            list_path(parent or "/")
+        up.connect("clicked", on_up)
+        path_entry.connect("activate", lambda *_: list_path(path_entry.get_text() or "/"))
+        tree.connect("row-activated", lambda tv, path, col: (path_entry.set_text(
+            (path_entry.get_text().rstrip("/") + "/" + store[path][0]).replace("//", "/")),
+            list_path(path_entry.get_text())) if store[path][1] == "dir" else None)
+
+        def on_download(*_):
+            sel = tree.get_selection().get_selected()[1]
+            if sel is None or state["sftp"] is None: return
+            name = store[sel][0]
+            dlg2 = Gtk.FileChooserDialog(title="Save as", transient_for=dlg, action=Gtk.FileChooserAction.SAVE)
+            dlg2.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_SAVE, Gtk.ResponseType.OK)
+            if dlg2.run() == Gtk.ResponseType.OK:
+                local = dlg2.get_filename()
+                remote = (path_entry.get_text().rstrip("/") + "/" + name)
+                async def work():
+                    await asyncio.to_thread(state["sftp"].get, remote, local)
+                self._async(work(), lambda r: None)
+            dlg2.destroy()
+        download.connect("clicked", on_download)
+
+        def on_upload(*_):
+            if state["sftp"] is None: return
+            dlg2 = Gtk.FileChooserDialog(title="Upload", transient_for=dlg, action=Gtk.FileChooserAction.OPEN)
+            dlg2.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OPEN, Gtk.ResponseType.OK)
+            if dlg2.run() == Gtk.ResponseType.OK:
+                local = dlg2.get_filename()
+                import os
+                remote = path_entry.get_text().rstrip("/") + "/" + os.path.basename(local)
+                async def work():
+                    await asyncio.to_thread(state["sftp"].put, local, remote)
+                def cb2(r):
+                    list_path(path_entry.get_text())
+                self._async(work(), cb2)
+            dlg2.destroy()
+        upload.connect("clicked", on_upload)
+
+        dlg.show_all()
+        list_path("/")
+        dlg.run()
+        if state["conn"]:
+            state["conn"].close()
         dlg.destroy()
 
     def on_ack_alert(self, *_):
