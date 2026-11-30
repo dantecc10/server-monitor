@@ -499,6 +499,14 @@ class Database:
             enabled=bool(r["enabled"]), created_at=r["created_at"],
         ) for r in rows]
 
+    async def set_ports_enabled(self, server_id: str, enabled: bool) -> None:
+        await self.conn.execute(
+            """UPDATE ports SET enabled=? WHERE id IN
+            (SELECT p.id FROM ports p JOIN port_groups g ON p.group_id=g.id WHERE g.server_id=?)""",
+            (int(enabled), server_id),
+        )
+        await self.conn.commit()
+
     async def list_ports_for_server(self, server_id: str) -> list[Port]:
         # ports whose group belongs to server
         cur = await self.conn.execute(

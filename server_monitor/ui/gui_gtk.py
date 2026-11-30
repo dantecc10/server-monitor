@@ -223,6 +223,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         if getattr(self.args, "kiosk", False):
             self.fullscreen()
         self.show_all()
+        self._setup_tray()
 
     # ---------- tabs ----------
     def _add_tab(self, box, label):
@@ -372,20 +373,40 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         sc = Gtk.ScrolledWindow(); sc.add(gtree)
         box.pack_start(sc, True, True, 0)
 
-        self.ports2_store = Gtk.ListStore(str, str, str, str, str)  # id,name,number,check_type,enabled
+        self.ports2_store = Gtk.ListStore(str, str, str, str, str, str, str)  # id,name,number,check,enabled,status,group
         pt = Gtk.TreeView(model=self.ports2_store)
-        for i, title in enumerate(["ID", "Name", "Number", "Check", "Enabled"]):
+        for i, title in enumerate(["ID", "Name", "Number", "Check", "Enabled", "Status", "Group"]):
             col = Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=i)
+            if i == 0:
+                col.set_visible(False)
             pt.append_column(col)
         sc2 = Gtk.ScrolledWindow(); sc2.add(pt)
         box.pack_start(sc2, True, True, 0)
+
+        filterbox = Gtk.Box(spacing=6)
+        self.port_filter = Gtk.ComboBoxText()
+        for x in ("All", "Up", "Down", "Timeout", "Unknown"):
+            self.port_filter.append_text(x)
+        self.port_filter.set_active(0)
+        self.port_filter.connect("changed", lambda *_: self._refresh_selected())
+        self.port_enabled_only = Gtk.CheckButton(label="Enabled only")
+        self.port_enabled_only.set_active(True)
+        self.port_enabled_only.connect("toggled", lambda *_: self._refresh_selected())
+        filterbox.pack_start(Gtk.Label(label="Filter"), False, False, 0)
+        filterbox.pack_start(self.port_filter, False, False, 0)
+        filterbox.pack_start(self.port_enabled_only, False, False, 0)
+        box.pack_start(filterbox, False, False, 0)
 
         btnbox = Gtk.Box(spacing=6)
         addg = Gtk.Button(label="Add group")
         addg.connect("clicked", self.on_add_group)
         addp = Gtk.Button(label="Add port")
         addp.connect("clicked", self.on_add_port)
-        for b in (addg, addp):
+        enall = Gtk.Button(label="Enable all")
+        enall.connect("clicked", lambda *_: self.on_set_all_ports(True))
+        disall = Gtk.Button(label="Disable all")
+        disall.connect("clicked", lambda *_: self.on_set_all_ports(False))
+        for b in (addg, addp, enall, disall):
             btnbox.pack_start(b, False, False, 0)
         box.pack_start(btnbox, False, False, 0)
         self._add_tab(box, "Ports")
@@ -919,6 +940,11 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 for c in ("status-online", "status-offline"):
                     ctx.remove_class(c)
                 ctx.add_class("status-online" if online else "status-offline")
+                if getattr(self, "tray", None) is not None:
+                    try:
+                        self.tray.set_tooltip_text(f"Server Monitor — {'Online' if online else 'Offline'}")
+                    except Exception:
+                        pass
             query = self.search_entry.get_text().strip().lower() if hasattr(self, "search_entry") else ""
             # rebuild sidebar
             for row in list(self.server_list.get_children()):
@@ -1017,8 +1043,20 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             for g in groups:
                 self.groups_store.append([g.id, g.name, g.color])
             self.ports2_store.clear()
+            group_names = {g.id: g.name for g in groups}
+            wanted = self.port_filter.get_text() if hasattr(self, "port_filter") else "All"
+            enabled_only = self.port_enabled_only.get_active() if hasattr(self, "port_enabled_only") else False
             for p in ports:
-                self.ports2_store.append([p.id, p.name, str(p.number), p.check_type, "yes" if p.enabled else "no"])
+                c = checks.get(p.id)
+                status = c.status.value if c else "unknown"
+                if enabled_only and not p.enabled:
+                    continue
+                if wanted != "All" and status != wanted.lower():
+                    continue
+                self.ports2_store.append([
+                    p.id, p.name, str(p.number), p.check_type,
+                    "yes" if p.enabled else "no", status, group_names.get(p.group_id, "—"),
+                ])
 
         self._async(fetch(), cb)
 
@@ -1394,6 +1432,18 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self.refresh()
         self._async(delete(), cb)
 
+    def on_set_all_ports(self, enabled):
+        sid = self._selected_server
+        if not sid or _DB is None:
+            self._error("Select a server first"); return
+        async def do():
+            await _DB.set_ports_enabled(sid, enabled)
+            if _SCHED:
+                _SCHED.invalidate_ports(sid)
+        def cb(r):
+            self._refresh_selected()
+        self._async(do(), cb)
+
     def on_add_group(self, *_):
         if not self._selected_server:
             self._error("Select a server first")
@@ -1518,6 +1568,80 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 self.fullscreen()
             return True
         return False
+
+    def _setup_tray(self):
+        try:
+            self.tray = Gtk.StatusIcon()
+            self.tray.set_from_icon_name("computer")
+            self.tray.set_tooltip_text("Server Monitor")
+            self.tray.connect("activate", self.on_tray_activate)
+            self.tray.connect("popup-menu", self.on_tray_popup)
+            self.tray.set_visible(True)
+        except Exception:
+            self.tray = None
+
+    def on_tray_activate(self, *_):
+        if self.get_visible():
+            self.hide()
+        else:
+            self.show()
+            self.present()
+
+    def on_tray_popup(self, icon, button, time):
+        if _DB is None:
+            return
+        async def fetch():
+            return await _DB.list_servers()
+        def cb(res):
+            if isinstance(res, Exception) or res is None:
+                return
+            menu = Gtk.Menu()
+            show_item = Gtk.MenuItem(label="Show / Hide window")
+            show_item.connect("activate", lambda *_: self.on_tray_activate())
+            menu.append(show_item)
+
+            servers_item = Gtk.MenuItem(label="Servers")
+            submenu = Gtk.Menu()
+            for s in res:
+                sitem = Gtk.MenuItem(label=f"{s.name} ({s.status})")
+                smenu = Gtk.Menu()
+                view = Gtk.MenuItem(label="View dashboard")
+                view.connect("activate", lambda *_ , sid=s.id: (self.show(), self.present(), self._select_server(sid)))
+                term = Gtk.MenuItem(label="Open terminal")
+                term.connect("activate", lambda *_ , sid=s.id: self.open_terminal(sid))
+                ack = Gtk.MenuItem(label="Acknowledge alerts")
+                ack.connect("activate", lambda *_ , sid=s.id: self.on_ack_alert_server(sid))
+                for i in (view, term, ack):
+                    smenu.append(i)
+                sitem.set_submenu(smenu)
+                submenu.append(sitem)
+            servers_item.set_submenu(submenu)
+            menu.append(servers_item)
+
+            status = Gtk.MenuItem(label=f"Status: {getattr(_STATE, 'online', True) and 'Online' or 'Offline'}")
+            status.set_sensitive(False)
+            menu.append(status)
+            quit_item = Gtk.MenuItem(label="Quit")
+            quit_item.connect("activate", lambda *_: Gtk.main_quit())
+            menu.append(quit_item)
+            menu.show_all()
+            menu.popup(None, None, None, None, button, time)
+        self._async(fetch(), cb)
+
+    def _select_server(self, sid):
+        for row in self.server_list.get_children():
+            if getattr(row, "_server_id", None) == sid:
+                self.server_list.select_row(row)
+                break
+        self._selected_server = sid
+        self._refresh_selected()
+
+    def on_ack_alert_server(self, sid):
+        async def do():
+            alerts = await _DB.list_alerts(server_id=sid, unacked_only=True, limit=500)
+            for a in alerts:
+                await _DB.ack_alert(a.id)
+        self._async(do(), lambda r: self.refresh())
 
     def on_command_bar(self, *_):
         dlg = Gtk.Dialog(title="Command", transient_for=self, flags=0)
