@@ -30,6 +30,14 @@ SERVER_MONITOR_TEST_PG_DSN='postgresql://...' pytest tests/test_postgres_adapter
 
 Sin DSN, los tests de CRUD se omiten y solo se verifica el factory.
 
+CRUD real verificado con PostgreSQL 16 local:
+
+```bash
+SERVER_MONITOR_TEST_PG_DSN='postgresql://darkseid@/sm_test?host=/tmp/opencode&port=55432' \
+  .venv/bin/python -m pytest tests/test_postgres_adapter.py -q
+# 3 passed
+```
+
 ## Limitaciones
 
 - El adaptador PostgreSQL cubre las operaciones usadas por la app; operaciones SQLite-específicas (`PRAGMA`, export CSV/JSON) permanecen en `Database`.

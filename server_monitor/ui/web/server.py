@@ -170,28 +170,22 @@ def create_app(db, state, ssh, sched):
 
     @app.post("/api/invitations/{token}/accept")
     async def accept_invitation(token: str, payload: dict):
-        inv = await db.get_invitation(token)
-        if not inv or inv["status"] != "pending":
+        from ...core.invitations import accept_invitation as accept
+        try:
+            res = await accept(db, token, payload.get("username", ""), payload.get("password", ""))
+        except ValueError as e:
+            raise HTTPException(400, str(e))
+        if not res:
             raise HTTPException(400, "invalid invitation")
-        email = inv["email"]
-        u = await db.get_user(email)
-        if not u:
-            username = payload.get("username") or email.split("@")[0]
-            if await db.get_user(username):
-                raise HTTPException(400, "username exists")
-            u = User(id=__import__("uuid").uuid4().hex[:12], username=username, email=email,
-                     password_hash=hash_password(payload.get("password", "")), role=inv["role"])
-            await db.add_user(u)
-        await db.grant_workspace(inv["workspace_id"], u.id, inv["role"])
-        await db.respond_invitation(token, True)
-        return {"ok": True, "user": u.to_dict()}
+        return res
 
     @app.post("/api/invitations/{token}/reject")
     async def reject_invitation(token: str):
-        inv = await db.respond_invitation(token, False)
-        if not inv:
+        from ...core.invitations import reject_invitation as reject
+        res = await reject(db, token)
+        if not res:
             raise HTTPException(400, "invalid invitation")
-        return {"ok": True}
+        return res
 
     @app.get("/api/me/can")
     async def me_can(action: str, authorization: str | None = Header(None)):

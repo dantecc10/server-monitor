@@ -1062,6 +1062,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self.refresh_history()
             self.refresh_team()
             self.refresh_share_users()
+            self.refresh_invitations()
 
         self._async(fetch(), cb)
         return True
@@ -2263,6 +2264,19 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         self.team_events_buffer = self.team_events_view.get_buffer()
         ev_scroll = Gtk.ScrolledWindow(); ev_scroll.add(self.team_events_view)
         box.pack_start(ev_scroll, True, True, 0)
+
+        invbox = Gtk.Box(spacing=6)
+        self.invite_list = Gtk.ListBox()
+        inv_scroll = Gtk.ScrolledWindow(); inv_scroll.add(self.invite_list)
+        acc = Gtk.Button(label="Accept invite"); acc.connect("clicked", lambda *_: self.on_invite_response(True))
+        rej = Gtk.Button(label="Reject invite"); rej.connect("clicked", lambda *_: self.on_invite_response(False))
+        inv_actions = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        inv_actions.pack_start(acc, False, False, 0); inv_actions.pack_start(rej, False, False, 0)
+        invbar = Gtk.Box(spacing=6)
+        invbar.pack_start(Gtk.Label(label="Invitations"), False, False, 0)
+        invbar.pack_start(inv_scroll, True, True, 0)
+        invbar.pack_start(inv_actions, False, False, 0)
+        box.pack_start(invbar, False, False, 120)
         self._add_tab(box, "Team")
 
     def _current_workspace_id(self):
@@ -2387,6 +2401,41 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self._async(do(), cb)
         else:
             dlg.destroy()
+
+    def refresh_invitations(self):
+        if _DB is None or not hasattr(self, "invite_list"): return
+        wid = self._current_workspace_id()
+        if not wid: return
+        async def do():
+            invites = await _DB.list_invitations(wid)
+            return [i for i in invites if i["status"] == "pending"]
+        def cb(res):
+            if isinstance(res, Exception) or res is None: return
+            for c in list(self.invite_list.get_children()): self.invite_list.remove(c)
+            for i in res:
+                row = Gtk.ListBoxRow()
+                lbl = Gtk.Label(label=f"{i['email']} ({i['role']}) — {i['token']}", halign=Gtk.Align.START)
+                row.add(lbl); row._invite_token = i["token"]; row._invite_email = i["email"]
+                self.invite_list.add(row)
+        self._async(do(), cb)
+
+    def on_invite_response(self, accept):
+        row = self.invite_list.get_selected_row()
+        if row is None or _DB is None:
+            self._error("Select an invitation"); return
+        token = getattr(row, "_invite_token", None)
+        email = getattr(row, "_invite_email", "")
+        async def do():
+            from ..core.invitations import accept_invitation, reject_invitation
+            if accept:
+                return await accept_invitation(_DB, token, email.split("@")[0], "changeme")
+            return await reject_invitation(_DB, token)
+        def cb(res):
+            if isinstance(res, Exception):
+                self._error(str(res)); return
+            self.refresh_invitations(); self.refresh_share_users()
+            self._info("Invitation " + ("accepted" if accept else "rejected"))
+        self._async(do(), cb)
 
     def on_add_local_user(self, *_):
         dlg = Gtk.Dialog(title="Add local user", transient_for=self, flags=0)
