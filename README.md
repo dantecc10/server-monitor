@@ -37,6 +37,8 @@ python -m server_monitor --web          # Web dashboard (http://0.0.0.0:8765)
 python -m server_monitor --tui          # TUI
 python -m server_monitor --headless     # Scheduler only
 python -m server_monitor --gui --kiosk  # Kiosk mode
+python -m server_monitor --gnome        # GNOME native UI (GTK4/libadwaita)
+python -m server_monitor --cosmic       # COSMIC-inspired UI
 ```
 
 ## Configuration
@@ -58,6 +60,15 @@ See [CONTRIBUTING.md](CONTRIBUTING.md). This project follows the [Code of Conduc
 ## Changelog
 
 See [CHANGELOG.md](CHANGELOG.md).
+
+## Desktop-specific editions
+
+- `--gnome`: native GNOME UI using GTK4 and libadwaita.
+- `--cosmic`: COSMIC-inspired UI using GTK4/libadwaita with COSMIC styling.
+  Native `libcosmic` Python bindings are pending; this edition keeps feature
+  parity in the meantime.
+
+These editions are a tribute to free software and its desktop communities.
 
 ## AppImage build
 

@@ -43,12 +43,22 @@ def main():
     parser.add_argument("--tui", action="store_true", help="Launch Textual TUI")
     parser.add_argument("--headless", action="store_true", help="Run scheduler only")
     parser.add_argument("--kiosk", action="store_true", help="Fullscreen kiosk mode for GUI")
+    parser.add_argument("--gnome", action="store_true", help="Launch GNOME (libadwaita) UI")
+    parser.add_argument("--cosmic", action="store_true", help="Launch COSMIC DE UI")
     parser.add_argument("--web-host", default="0.0.0.0")
     parser.add_argument("--web-port", type=int, default=8765)
     args = parser.parse_args()
 
     setup_logging()
 
+    if args.gnome:
+        from .ui.gnome import run_gnome
+        run_gnome(args)
+        return
+    if args.cosmic:
+        from .ui.cosmic import run_cosmic
+        run_cosmic(args)
+        return
     if args.gui:
         from .ui.gui_gtk import run_gui
         run_gui(args)

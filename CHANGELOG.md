@@ -17,6 +17,8 @@
 - Batch DB inserts for performance.
 
 ### Added
+- GNOME native UI (GTK4/libadwaita) via `--gnome`.
+- COSMIC-inspired UI via `--cosmic` (native libcosmic bindings pending).
 - Working AppImage build script and GitHub Actions workflow (validated locally, 160 MB).
 
 ### Fixed
