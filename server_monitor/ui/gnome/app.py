@@ -106,6 +106,18 @@ class GnomeWindow(Adw.ApplicationWindow):
         snippet_scroll = Gtk.ScrolledWindow(); snippet_scroll.set_child(self.gnome_snippet_list)
         self.stack.add_titled_with_icon(snippet_scroll, "snippets", "Snippets", "edit-symbolic")
 
+        # Team / collaboration parity
+        team_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        team_box.set_margin_top(8); team_box.set_margin_start(8); team_box.set_margin_end(8)
+        self.gnome_sessions = Gtk.ListBox()
+        self.gnome_invites = Gtk.ListBox()
+        self.gnome_audit = Gtk.ListBox()
+        for title, lst in (("Sessions", self.gnome_sessions), ("Invitations", self.gnome_invites), ("Audit", self.gnome_audit)):
+            lbl = Gtk.Label(label=title); lbl.add_css_class("title-3")
+            team_box.append(lbl)
+            sc = Gtk.ScrolledWindow(); sc.set_child(lst); team_box.append(sc)
+        self.stack.add_titled_with_icon(team_box, "team", "Team", "system-users-symbolic")
+
         # Alerts
         self.alert_list = Gtk.ListBox()
         scroll3 = Gtk.ScrolledWindow()
@@ -159,6 +171,7 @@ class GnomeWindow(Adw.ApplicationWindow):
                 self._refresh_selected()
             self._refresh_alerts()
             self.refresh_gnome_snippets()
+            self.refresh_gnome_team()
         self._call(fetch(), cb)
         return True
 
@@ -215,6 +228,30 @@ class GnomeWindow(Adw.ApplicationWindow):
         async def save():
             await _DB.add_command_history(self._selected or "", cmd)
         self._call(save(), lambda r: None)
+
+    def refresh_gnome_team(self):
+        if _DB is None: return
+        async def do():
+            sessions = await _DB.list_sessions()
+            invites = await _DB.list_invitations()
+            audit = await _DB.list_audit(100)
+            return sessions, invites, audit
+        def cb(res):
+            if isinstance(res, Exception) or res is None: return
+            sessions, invites, audit = res
+            self.gnome_sessions.remove_all()
+            for s in sessions:
+                self.gnome_sessions.append(Adw.ActionRow(title=s.get("user_id", "?"),
+                                                          subtitle=f"{s.get('view')} / {s.get('server_id', '')}"))
+            self.gnome_invites.remove_all()
+            for i in invites:
+                self.gnome_invites.append(Adw.ActionRow(title=i["email"],
+                                                         subtitle=f"{i['status']} · {i['role']} · {i['token']}"))
+            self.gnome_audit.remove_all()
+            for a in audit:
+                self.gnome_audit.append(Adw.ActionRow(title=a["action"],
+                                                       subtitle=f"{a['actor']} → {a['target_type']}/{a['target_id']}"))
+        self._call(do(), cb)
 
     def refresh_gnome_snippets(self):
         if _DB is None: return

@@ -624,8 +624,11 @@ class Database:
             await self.conn.execute("UPDATE sessions SET last_seen=? WHERE id=?", (now, sid))
         await self.conn.commit()
 
-    async def list_sessions(self, wid: str) -> list[dict]:
-        cur = await self.conn.execute("SELECT * FROM sessions WHERE workspace_id=? ORDER BY last_seen", (wid,))
+    async def list_sessions(self, wid: str = None) -> list[dict]:
+        if wid:
+            cur = await self.conn.execute("SELECT * FROM sessions WHERE workspace_id=? ORDER BY last_seen", (wid,))
+        else:
+            cur = await self.conn.execute("SELECT * FROM sessions ORDER BY last_seen")
         rows = await cur.fetchall()
         return [{"id": r["id"], "workspace_id": r["workspace_id"], "user_id": r["user_id"],
                  "last_seen": r["last_seen"], "view": r["view"], "server_id": r["server_id"]} for r in rows]

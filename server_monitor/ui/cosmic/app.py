@@ -12,8 +12,10 @@ gi.require_version("Gtk", "4.0")
 gi.require_version("Adw", "1")
 from gi.repository import Gtk, Adw
 
-from ..gnome.app import GnomeApp, GnomeWindow
-from .compat import COSMIC_NATIVE, COSMIC_TOKENS, toolkit_name
+from .compat import COSMIC_NATIVE, COSMIC_TOKENS, toolkit_name, get_backend
+_Backend = get_backend()
+GnomeApp = _Backend.application_class()
+GnomeWindow = _Backend.window_class()
 
 COSMIC_CSS = """
 window {

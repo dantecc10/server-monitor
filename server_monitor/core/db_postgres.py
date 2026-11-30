@@ -250,8 +250,8 @@ class PostgresDatabase:
         else:
             await self.execute("UPDATE sessions SET last_seen=? WHERE id=?", now, sid)
 
-    async def list_sessions(self, wid):
-        rows = await self.fetch("SELECT * FROM sessions WHERE workspace_id=?", wid)
+    async def list_sessions(self, wid=None):
+        rows = (await self.fetch("SELECT * FROM sessions WHERE workspace_id=?", wid)) if wid else await self.fetch("SELECT * FROM sessions")
         return [{"id": r["id"], "user_id": r["user_id"], "view": r["view"], "server_id": r["server_id"], "last_seen": r["last_seen"]} for r in rows]
 
     async def end_session(self, sid):

@@ -49,3 +49,46 @@ COSMIC_TOKENS = {
 
 def toolkit_name() -> str:
     return "libcosmic" if COSMIC_NATIVE else "gtk4-libadwaita-fallback"
+
+
+class CosmicBackend:
+    """Abstract UI backend. Native libcosmic can subclass this when available."""
+
+    name = "abstract"
+
+    def window_class(self):
+        raise NotImplementedError
+
+    def application_class(self):
+        raise NotImplementedError
+
+
+class FallbackBackend(CosmicBackend):
+    """GTK4/libadwaita fallback with COSMIC tokens."""
+
+    name = "gtk4-libadwaita-fallback"
+
+    def window_class(self):
+        from ..gnome.app import GnomeWindow
+        return GnomeWindow
+
+    def application_class(self):
+        from ..gnome.app import GnomeApp
+        return GnomeApp
+
+
+_BACKEND = None
+
+
+def register_native_backend(backend: CosmicBackend) -> None:
+    """Register a real libcosmic backend once bindings are available."""
+    global _BACKEND, COSMIC_NATIVE
+    _BACKEND = backend
+    COSMIC_NATIVE = True
+
+
+def get_backend() -> CosmicBackend:
+    global _BACKEND
+    if _BACKEND is None:
+        _BACKEND = FallbackBackend()
+    return _BACKEND
