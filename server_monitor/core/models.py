@@ -85,6 +85,26 @@ class MaintenanceWindow:
 
 
 @dataclass
+class Tunnel:
+    id: str = field(default_factory=new_id)
+    server_id: str = ""
+    name: str = ""
+    kind: str = "local"          # local / remote / dynamic
+    local_port: int = 0
+    remote_host: str = ""
+    remote_port: int = 0
+    enabled: bool = True
+    created_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "Tunnel":
+        return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
+
+
+@dataclass
 class Credential:
     id: str = field(default_factory=new_id)
     name: str = ""

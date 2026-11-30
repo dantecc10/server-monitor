@@ -212,6 +212,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self._build_terminal_tab()
         self._build_snippets_tab()
         self._build_credentials_tab()
+        self._build_tunnels_tab()
 
         # Start backend thread
         t = threading.Thread(target=_start_backend, daemon=True)
@@ -475,8 +476,12 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         new_btn.connect("clicked", lambda *_: self.open_terminal(None))
         new_srv = Gtk.Button(label="+ SSH to selected")
         new_srv.connect("clicked", lambda *_: self.open_terminal(self._selected_server))
-        btnbox.pack_start(new_btn, False, False, 0)
-        btnbox.pack_start(new_srv, False, False, 0)
+        split_h = Gtk.Button(label="Split ↔")
+        split_h.connect("clicked", lambda *_: self.on_split_terminal(Gtk.Orientation.HORIZONTAL))
+        split_v = Gtk.Button(label="Split ↕")
+        split_v.connect("clicked", lambda *_: self.on_split_terminal(Gtk.Orientation.VERTICAL))
+        for b in (new_btn, new_srv, split_h, split_v):
+            btnbox.pack_start(b, False, False, 0)
         box.pack_start(btnbox, False, False, 0)
         self.term_notebook = Gtk.Notebook()
         self.term_notebook.set_scrollable(True)
@@ -698,7 +703,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         else:
             self._spawn_terminal(argv, title, server_id)
 
-    def _spawn_terminal(self, argv, title, server_id=None, envv=None):
+    def _new_vte_term(self, argv, envv=None):
         term = Vte.Terminal()
         try:
             from ..config import load_json_config
@@ -710,33 +715,69 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         except Exception:
             pass
         term.set_scrollback_lines(10000)
+        term.spawn_sync(Vte.PtyFlags.DEFAULT, None, argv, envv,
+                        GLib.SpawnFlags.DO_NOT_REAP_CHILD, None, None)
+        return term
+
+    def _spawn_terminal(self, argv, title, server_id=None, envv=None):
         try:
-            term.spawn_sync(Vte.PtyFlags.DEFAULT, None, argv, envv,
-                            GLib.SpawnFlags.DO_NOT_REAP_CHILD, None, None)
+            term = self._new_vte_term(argv, envv)
         except Exception as e:
             self._error(f"Terminal spawn failed: {e}")
             return
+        paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        paned.pack1(term, True, False)
+        container = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+        container.pack_start(paned, True, True, 0)
+        container._argv = argv
+        container._envv = envv
+        container._server_id = server_id
+        container._paned = paned
+        container._terms = [term]
+
         tabbox = Gtk.Box(orientation=Gtk.Orientation.HORIZONTAL, spacing=4)
         label = Gtk.Label(label=title)
         close = Gtk.Button(label="×")
         close.set_relief(Gtk.ReliefStyle.NONE)
         close.set_tooltip_text("Close terminal")
         def on_close(*_):
-            self.term_notebook.remove_page(self.term_notebook.page_num(term))
-            if server_id and server_id in getattr(self, "server_terminals", {}):
+            idx = self.term_notebook.page_num(container)
+            if idx >= 0:
+                self.term_notebook.remove_page(idx)
+            if server_id in getattr(self, "server_terminals", {}):
                 self.server_terminals.pop(server_id, None)
-            term.destroy()
+            container.destroy()
         close.connect("clicked", on_close)
         tabbox.pack_start(label, True, True, 0)
         tabbox.pack_start(close, False, False, 0)
         tabbox.show_all()
-        self.term_notebook.append_page(term, tabbox)
+        self.term_notebook.append_page(container, tabbox)
         self.term_notebook.set_current_page(-1)
-        term.show_all()
+        container.show_all()
         self._last_term = term
         if server_id:
             self.server_terminals[server_id] = term
         self.notebook.set_current_page(5 if HAS_VTE else 4)
+
+    def on_split_terminal(self, orientation):
+        if not HAS_VTE:
+            return
+        idx = self.term_notebook.get_current_page()
+        if idx < 0:
+            self._error("Open a terminal first"); return
+        container = self.term_notebook.get_nth_page(idx)
+        paned = getattr(container, "_paned", None)
+        if paned is None:
+            return
+        try:
+            new_term = self._new_vte_term(container._argv, container._envv)
+        except Exception as e:
+            self._error(f"Split failed: {e}"); return
+        paned.set_orientation(orientation)
+        paned.pack2(new_term, True, False)
+        container._terms.append(new_term)
+        container.show_all()
+        self._last_term = new_term
 
     # ---------- refresh ----------
     def _async(self, coro, callback):
@@ -799,6 +840,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self._refresh_alerts()
             self.refresh_snippets()
             self.refresh_credentials()
+            self.refresh_tunnels()
 
         self._async(fetch(), cb)
         return True
@@ -1486,6 +1528,126 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         if state["conn"]:
             state["conn"].close()
         dlg.destroy()
+
+    def _build_tunnels_tab(self):
+        self.tunnel_procs = {}
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        self.tunnel_list = Gtk.ListBox()
+        scroll = Gtk.ScrolledWindow(); scroll.add(self.tunnel_list)
+        box.pack_start(scroll, True, True, 0)
+        btnbox = Gtk.Box(spacing=6)
+        add = Gtk.Button(label="Add tunnel"); add.connect("clicked", self.on_add_tunnel)
+        start = Gtk.Button(label="Start"); start.connect("clicked", self.on_start_tunnel)
+        stop = Gtk.Button(label="Stop"); stop.connect("clicked", self.on_stop_tunnel)
+        dele = Gtk.Button(label="Delete"); dele.connect("clicked", self.on_delete_tunnel)
+        for b in (add, start, stop, dele):
+            btnbox.pack_start(b, False, False, 0)
+        box.pack_start(btnbox, False, False, 0)
+        self._add_tab(box, "Tunnels")
+
+    def refresh_tunnels(self):
+        if _DB is None: return
+        async def fetch(): return await _DB.list_tunnels()
+        def cb(res):
+            if isinstance(res, Exception) or res is None: return
+            for c in list(self.tunnel_list.get_children()): self.tunnel_list.remove(c)
+            for t in res:
+                active = "ACTIVE" if t.id in self.tunnel_procs else "stopped"
+                row = Gtk.ListBoxRow()
+                lbl = Gtk.Label(label=f"{t.name} [{t.kind}] {t.local_port}→{t.remote_host}:{t.remote_port} ({active})", halign=Gtk.Align.START)
+                row.add(lbl); row._tunnel_id = t.id
+                self.tunnel_list.append(row)
+        self._async(fetch(), cb)
+
+    def on_add_tunnel(self, *_):
+        if not self._selected_server:
+            self._error("Select a server first"); return
+        dlg = Gtk.Dialog(title="Add tunnel", transient_for=self, flags=0)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = dlg.get_content_area(); box.set_spacing(6); box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        e_name = Gtk.Entry(); e_kind = Gtk.Entry(); e_kind.set_text("local")
+        e_local = Gtk.Entry(); e_remote_host = Gtk.Entry(); e_remote_port = Gtk.Entry()
+        for lab, w in (("Name", e_name), ("Kind (local/remote/dynamic)", e_kind), ("Local port", e_local),
+                       ("Remote host", e_remote_host), ("Remote port", e_remote_port)):
+            hb = Gtk.Box(spacing=6); l = Gtk.Label(label=lab); l.set_size_request(180, -1); l.set_halign(Gtk.Align.START)
+            hb.pack_start(l, False, False, 0); hb.pack_start(w, True, True, 0); box.pack_start(hb, False, False, 0)
+        dlg.show_all(); resp = dlg.run()
+        if resp == Gtk.ResponseType.OK:
+            from ..core.models import Tunnel
+            t = Tunnel(server_id=self._selected_server, name=e_name.get_text(), kind=e_kind.get_text(),
+                       local_port=int(e_local.get_text() or 0), remote_host=e_remote_host.get_text(),
+                       remote_port=int(e_remote_port.get_text() or 0))
+            dlg.destroy()
+            async def do(): await _DB.add_tunnel(t)
+            def cb(r): self.refresh_tunnels()
+            self._async(do(), cb)
+        else:
+            dlg.destroy()
+
+    def _tunnel_argv(self, t, s):
+        cmd = ["ssh", "-N", "-p", str(s.ssh_port)]
+        if s.auth_type.value == "key" and s.key_path:
+            cmd += ["-i", s.key_path]
+        if t.kind == "local":
+            cmd += ["-L", f"{t.local_port}:{t.remote_host}:{t.remote_port}"]
+        elif t.kind == "remote":
+            cmd += ["-R", f"{t.local_port}:{t.remote_host}:{t.remote_port}"]
+        elif t.kind == "dynamic":
+            cmd += ["-D", str(t.local_port)]
+        cmd.append(f"{s.username}@{s.host}" if s.username else s.host)
+        env = None
+        if s.auth_type.value == "password" and s.password:
+            import os
+            cmd = ["sshpass", "-e"] + cmd
+            e = os.environ.copy(); e["SSHPASS"] = s.password
+            env = e
+        return cmd, env
+
+    def on_start_tunnel(self, *_):
+        sel = self.tunnel_list.get_selected_row()
+        if sel is None or _DB is None: return
+        tid = getattr(sel, "_tunnel_id", None)
+        async def do():
+            tunnels = await _DB.list_tunnels()
+            t = next((x for x in tunnels if x.id == tid), None)
+            if not t: return None
+            s = await _DB.get_server(t.server_id)
+            if not s: return None
+            return t, s
+        def cb(res):
+            if isinstance(res, Exception) or not res: return
+            t, s = res
+            if t.id in self.tunnel_procs: return
+            import subprocess
+            cmd, env = self._tunnel_argv(t, s)
+            try:
+                proc = subprocess.Popen(cmd, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+                self.tunnel_procs[t.id] = proc
+                self._info(f"Tunnel {t.name} started")
+            except Exception as e:
+                self._error(str(e))
+            self.refresh_tunnels()
+        self._async(do(), cb)
+
+    def on_stop_tunnel(self, *_):
+        sel = self.tunnel_list.get_selected_row()
+        if sel is None: return
+        tid = getattr(sel, "_tunnel_id", None)
+        proc = self.tunnel_procs.pop(tid, None)
+        if proc:
+            proc.terminate()
+        self.refresh_tunnels()
+
+    def on_delete_tunnel(self, *_):
+        sel = self.tunnel_list.get_selected_row()
+        if sel is None or _DB is None: return
+        tid = getattr(sel, "_tunnel_id", None)
+        proc = self.tunnel_procs.pop(tid, None)
+        if proc: proc.terminate()
+        async def do(): await _DB.delete_tunnel(tid)
+        def cb(r): self.refresh_tunnels()
+        self._async(do(), cb)
 
     def on_ack_alert(self, *_):
         # ack first selected? For simplicity ack all unacked

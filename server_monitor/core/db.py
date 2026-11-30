@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 import aiosqlite
 
-from .models import Server, PortGroup, Port, MetricSample, PortCheck, Alert, AuthType, MaintenanceWindow, ServerTemplate, Snippet, Credential
+from .models import Server, PortGroup, Port, MetricSample, PortCheck, Alert, AuthType, MaintenanceWindow, ServerTemplate, Snippet, Credential, Tunnel
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS servers (
@@ -115,6 +115,19 @@ CREATE TABLE IF NOT EXISTS maintenance_windows (
 );
 
 CREATE INDEX IF NOT EXISTS idx_maint_server ON maintenance_windows(server_id, start, end);
+
+CREATE TABLE IF NOT EXISTS tunnels (
+    id TEXT PRIMARY KEY,
+    server_id TEXT NOT NULL,
+    name TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    local_port INTEGER NOT NULL DEFAULT 0,
+    remote_host TEXT NOT NULL DEFAULT '',
+    remote_port INTEGER NOT NULL DEFAULT 0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at TEXT NOT NULL,
+    FOREIGN KEY(server_id) REFERENCES servers(id) ON DELETE CASCADE
+);
 
 CREATE TABLE IF NOT EXISTS credentials (
     id TEXT PRIMARY KEY,
@@ -300,6 +313,29 @@ class Database:
     async def delete_template(self, tid: str) -> None:
         await self.conn.execute("DELETE FROM server_templates WHERE id=?", (tid,))
         await self.conn.commit()
+
+    # ---------- tunnels ----------
+    async def add_tunnel(self, t: Tunnel) -> None:
+        await self.conn.execute(
+            """INSERT INTO tunnels (id,server_id,name,kind,local_port,remote_host,remote_port,enabled,created_at)
+            VALUES (?,?,?,?,?,?,?,?,?)""",
+            (t.id, t.server_id, t.name, t.kind, t.local_port, t.remote_host, t.remote_port, int(t.enabled), t.created_at),
+        )
+        await self.conn.commit()
+
+    async def delete_tunnel(self, tid: str) -> None:
+        await self.conn.execute("DELETE FROM tunnels WHERE id=?", (tid,))
+        await self.conn.commit()
+
+    async def list_tunnels(self, server_id: str = None) -> list[Tunnel]:
+        if server_id:
+            cur = await self.conn.execute("SELECT * FROM tunnels WHERE server_id=? ORDER BY name", (server_id,))
+        else:
+            cur = await self.conn.execute("SELECT * FROM tunnels ORDER BY name")
+        rows = await cur.fetchall()
+        return [Tunnel(id=r["id"], server_id=r["server_id"], name=r["name"], kind=r["kind"],
+                       local_port=r["local_port"], remote_host=r["remote_host"], remote_port=r["remote_port"],
+                       enabled=bool(r["enabled"]), created_at=r["created_at"]) for r in rows]
 
     # ---------- credentials (metadata only; secrets in keyring) ----------
     async def add_credential(self, c: Credential) -> None:
