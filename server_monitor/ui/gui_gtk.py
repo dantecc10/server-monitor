@@ -1143,6 +1143,7 @@ class AddServerDialog(Gtk.Dialog):
         hb.pack_start(lab, False, False, 0)
         hb.pack_start(self.template_combo, True, True, 0)
         box.pack_start(hb, False, False, 0)
+        self.show_all()
 
     def get_data(self):
         data = {k: v.get_text() for k, v in self.entries.items()}
@@ -1164,6 +1165,7 @@ class AddGroupDialog(Gtk.Dialog):
             l = Gtk.Label(label=lab); l.set_size_request(120, -1); l.set_halign(Gtk.Align.START)
             hb.pack_start(l, False, False, 0); hb.pack_start(w, True, True, 0)
             box.pack_start(hb, False, False, 0)
+        self.show_all()
 
     def get_data(self):
         return {"name": self.e_name.get_text(), "desc": self.e_desc.get_text(), "color": self.e_color.get_text()}
@@ -1196,6 +1198,7 @@ class AddPortDialog(Gtk.Dialog):
             l = Gtk.Label(label=lab); l.set_size_request(180, -1); l.set_halign(Gtk.Align.START)
             hb.pack_start(l, False, False, 0); hb.pack_start(w, True, True, 0)
             box.pack_start(hb, False, False, 0)
+        self.show_all()
 
     def get_data(self):
         idx = self.combo.get_active()
