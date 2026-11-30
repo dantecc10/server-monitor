@@ -83,6 +83,26 @@ def create_app(db, state, ssh, sched):
             await db.set_workspace_servers(w.id, payload["servers"])
         return w.to_dict()
 
+    @app.get("/api/workspaces/{wid}/export")
+    async def export_ws(wid: str):
+        from ...core.sync import export_workspace
+        from ...config import load_json_config
+        try:
+            token = await export_workspace(db, wid, cfg=load_json_config())
+            return {"token": token}
+        except Exception as e:
+            raise HTTPException(400, str(e))
+
+    @app.post("/api/workspaces/import")
+    async def import_ws(payload: dict):
+        from ...core.sync import import_workspace
+        from ...config import load_json_config
+        try:
+            w = await import_workspace(db, payload.get("token", ""), cfg=load_json_config())
+            return w.to_dict()
+        except Exception as e:
+            raise HTTPException(400, str(e))
+
     @app.get("/api/workspaces/{wid}/servers")
     async def ws_servers(wid: str):
         return {"servers": await db.workspace_servers(wid)}
