@@ -513,6 +513,23 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         for b in (new_btn, new_srv, split_h, split_v):
             btnbox.pack_start(b, False, False, 0)
         box.pack_start(btnbox, False, False, 0)
+
+        # IDE-style completion bar (open-source, non-AI)
+        self.cmdline = Gtk.Entry()
+        self.cmdline.set_placeholder_text("Command (Ctrl+Space) — Tab to complete, Enter to send")
+        self.cmdline.set_tooltip_text("Autocomplete from snippets, history and common commands")
+        self.completion_store = Gtk.ListStore(str)
+        completion = Gtk.EntryCompletion()
+        completion.set_model(self.completion_store)
+        completion.set_text_column(0)
+        completion.set_inline_completion(True)
+        completion.set_popup_completion(True)
+        completion.set_minimum_key_length(1)
+        self.cmdline.set_completion(completion)
+        self.cmdline.connect("activate", self.on_cmdline_activate)
+        box.pack_start(self.cmdline, False, False, 0)
+        GLib.idle_add(self.refresh_completion)
+
         self.term_notebook = Gtk.Notebook()
         self.term_notebook.set_scrollable(True)
         box.pack_start(self.term_notebook, True, True, 0)
@@ -571,6 +588,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 await _DB.add_snippet(s)
             def cb(r):
                 self.refresh_snippets()
+                self.refresh_completion()
             self._async(do(), cb)
         else:
             dlg.destroy()
@@ -686,12 +704,14 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                     t = getattr(self, "_last_term", None)
                     if t is not None:
                         t.feed_child((snippet.command + "\n").encode())
+                        self._log_command(snippet.command)
                         self.notebook.set_current_page(5)
                         return False
                     return attempt < 10
                 GLib.timeout_add(300, retry)
             else:
                 term.feed_child((snippet.command + "\n").encode())
+                self._log_command(snippet.command)
                 self.notebook.set_current_page(5)
         self._async(fetch(), cb)
 
@@ -808,6 +828,65 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         container._terms.append(new_term)
         container.show_all()
         self._last_term = new_term
+
+    COMMON_COMMANDS = [
+        "ls -la", "pwd", "cd /", "top", "htop", "free -h", "df -h", "uptime",
+        "systemctl status ", "journalctl -u ", "docker ps", "docker logs ",
+        "kubectl get pods", "git status", "git pull", "tail -f /var/log/syslog",
+        "grep -R ", "ps aux", "netstat -tlnp", "ss -tlnp", "ssh ", "scp ", "exit",
+    ]
+
+    def refresh_completion(self):
+        if _DB is None:
+            return
+        async def fetch():
+            snippets = [s.command for s in await _DB.list_snippets()]
+            hist = await self._cmd_history()
+            return snippets, hist
+        def cb(res):
+            if isinstance(res, Exception) or res is None:
+                return
+            snippets, hist = res
+            self.completion_store.clear()
+            seen = set()
+            for cmd in list(snippets) + list(hist) + self.COMMON_COMMANDS:
+                if cmd not in seen:
+                    seen.add(cmd)
+                    self.completion_store.append([cmd])
+        self._async(fetch(), cb)
+
+    async def _cmd_history(self):
+        out = []
+        if self._selected_server:
+            out += await _DB.list_command_history(self._selected_server, 100)
+        out += await _DB.list_command_history(None, 100)
+        return out
+
+    def _active_term(self):
+        idx = self.term_notebook.get_current_page() if hasattr(self, "term_notebook") else -1
+        if idx < 0:
+            return None
+        page = self.term_notebook.get_nth_page(idx)
+        terms = getattr(page, "_terms", [])
+        return terms[-1] if terms else None
+
+    def _log_command(self, cmd):
+        if _DB is None:
+            return
+        async def save():
+            await _DB.add_command_history(self._selected_server or "", cmd)
+        self._async(save(), lambda r: self.refresh_completion())
+
+    def on_cmdline_activate(self, entry, *_):
+        cmd = entry.get_text().strip()
+        if not cmd:
+            return
+        term = self._active_term()
+        if term is None:
+            self._error("Open a terminal first"); return
+        term.feed_child((cmd + "\n").encode())
+        self._log_command(cmd)
+        entry.set_text("")
 
     # ---------- refresh ----------
     def _async(self, coro, callback):
@@ -1426,6 +1505,11 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             return True
         if ctrl and event.keyval == Gdk.KEY_a:
             self.on_ack_alert()
+            return True
+        if ctrl and event.keyval == Gdk.KEY_space:
+            if HAS_VTE and hasattr(self, "cmdline"):
+                self.notebook.set_current_page(5)
+                self.cmdline.grab_focus()
             return True
         if event.keyval == Gdk.KEY_F11:
             if self.is_fullscreen():

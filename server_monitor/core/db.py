@@ -116,6 +116,13 @@ CREATE TABLE IF NOT EXISTS maintenance_windows (
 
 CREATE INDEX IF NOT EXISTS idx_maint_server ON maintenance_windows(server_id, start, end);
 
+CREATE TABLE IF NOT EXISTS command_history (
+    id TEXT PRIMARY KEY,
+    server_id TEXT NOT NULL DEFAULT '',
+    command TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS tunnels (
     id TEXT PRIMARY KEY,
     server_id TEXT NOT NULL,
@@ -313,6 +320,26 @@ class Database:
     async def delete_template(self, tid: str) -> None:
         await self.conn.execute("DELETE FROM server_templates WHERE id=?", (tid,))
         await self.conn.commit()
+
+    # ---------- command history ----------
+    async def add_command_history(self, server_id: str, command: str) -> None:
+        import uuid
+        await self.conn.execute(
+            "INSERT INTO command_history (id,server_id,command,created_at) VALUES (?,?,?,?)",
+            (uuid.uuid4().hex[:12], server_id, command, __import__("datetime").datetime.utcnow().isoformat()),
+        )
+        await self.conn.commit()
+
+    async def list_command_history(self, server_id: str = None, limit: int = 200) -> list[str]:
+        if server_id:
+            cur = await self.conn.execute(
+                "SELECT command FROM command_history WHERE server_id=? ORDER BY created_at DESC LIMIT ?",
+                (server_id, limit))
+        else:
+            cur = await self.conn.execute(
+                "SELECT command FROM command_history ORDER BY created_at DESC LIMIT ?", (limit,))
+        rows = await cur.fetchall()
+        return [r["command"] for r in rows]
 
     # ---------- tunnels ----------
     async def add_tunnel(self, t: Tunnel) -> None:
