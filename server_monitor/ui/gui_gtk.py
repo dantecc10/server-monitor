@@ -2255,6 +2255,17 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         box.pack_start(sharebox, False, False, 0)
         GLib.idle_add(self.refresh_share_users)
 
+        broadcast_box = Gtk.Box(spacing=6)
+        self.broadcast_entry = Gtk.Entry()
+        self.broadcast_entry.set_placeholder_text("Run command on selected server...")
+        self.broadcast_entry.connect("activate", lambda *_: self.on_broadcast())
+        bbtn = Gtk.Button(label="Run on server")
+        bbtn.connect("clicked", lambda *_: self.on_broadcast())
+        broadcast_box.pack_start(Gtk.Label(label="Broadcast"), False, False, 0)
+        broadcast_box.pack_start(self.broadcast_entry, True, True, 0)
+        broadcast_box.pack_start(bbtn, False, False, 0)
+        box.pack_start(broadcast_box, False, False, 0)
+
         self.team_status = Gtk.Label(label="WS: disconnected")
         self.team_status.set_halign(Gtk.Align.START)
         box.pack_start(self.team_status, False, False, 0)
@@ -2373,6 +2384,26 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             else:
                 await _DB.revoke_host(sid, uid)
         def cb(r): self._info("Host share updated")
+        self._async(do(), cb)
+
+    def on_broadcast(self, *_):
+        cmd = self.broadcast_entry.get_text().strip()
+        sid = self._selected_server
+        if not cmd or not sid or _DB is None:
+            self._error("Select a server and enter a command"); return
+        async def do():
+            from ..core.remote_exec import run_command_on_servers
+            from ..core.ssh import SSHManager
+            ssh = SSHManager()
+            res = await run_command_on_servers(_DB, ssh, [sid], cmd)
+            await _DB.audit("local-user", "broadcast_command", "server", sid, cmd)
+            return res
+        def cb(res):
+            if isinstance(res, Exception):
+                self._error(str(res)); return
+            for server_id, r in res.items():
+                self.team_events_buffer.insert(self.team_events_buffer.get_end_iter(),
+                                               f"[{server_id}] {r.get('stdout') or r.get('error')}\n")
         self._async(do(), cb)
 
     def on_invite_email(self, *_):

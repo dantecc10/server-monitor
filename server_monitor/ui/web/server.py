@@ -201,6 +201,19 @@ def create_app(db, state, ssh, sched):
         await audit_action("anonymous", "reject_invitation", "invitation", token)
         return res
 
+    @app.post("/api/teams/broadcast")
+    async def broadcast_command(payload: dict, authorization: str | None = Header(None)):
+        user = await current_user(authorization)
+        if not user or not can(user.role, "terminal"):
+            raise HTTPException(403, "forbidden")
+        from ...core.remote_exec import run_command_on_servers
+        result = await run_command_on_servers(
+            db, ssh, payload.get("servers", []), payload.get("command", ""),
+            float(payload.get("timeout", 10)))
+        await audit_action(user.username, "broadcast_command", "servers",
+                           ",".join(payload.get("servers", [])), payload.get("command", ""))
+        return {"results": result}
+
     @app.get("/api/audit")
     async def audit_log(limit: int = 200, action: str = "", authorization: str | None = Header(None)):
         user = await current_user(authorization)

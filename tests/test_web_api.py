@@ -39,6 +39,29 @@ async def test_collab_api(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_broadcast_permissions(tmp_path):
+    import server_monitor.config as config
+    old = config.DB_PATH
+    config.DB_PATH = tmp_path / "broadcast.db"
+    try:
+        db = Database(str(config.DB_PATH)); await db.connect()
+        state = StateStore(); ssh = SSHManager(); sched = Scheduler(db, state, ssh)
+        from server_monitor.core.models import User
+        from server_monitor.core.auth import hash_password
+        await db.add_user(User(username="viewer", password_hash=hash_password("pw"), role="viewer"))
+        app = create_app(db, state, ssh, sched)
+        from fastapi.testclient import TestClient
+        with TestClient(app) as c:
+            token = c.post("/api/auth/login", json={"username": "viewer", "password": "pw"}).json()["token"]
+            r = c.post("/api/teams/broadcast", json={"servers": [], "command": "uptime"},
+                       headers={"Authorization": f"Bearer {token}"})
+            assert r.status_code == 403
+        sched.stop(); ssh.close_all(); await db.close()
+    finally:
+        config.DB_PATH = old
+
+
+@pytest.mark.asyncio
 async def test_audit_log_permissions(tmp_path):
     import server_monitor.config as config
     old = config.DB_PATH
