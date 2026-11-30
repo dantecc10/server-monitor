@@ -67,7 +67,7 @@ def _run_coro(coro):
     return asyncio.run_coroutine_threadsafe(coro, _LOOP)
 
 
-def build_css(theme: str = "dark") -> str:
+def build_css(theme: str = "dark", font_size: int = 11) -> str:
     if theme == "light":
         bg, sidebar, card, text, sub, border = "#f5f7fa", "#ffffff", "#ffffff", "#1f2937", "#6b7280", "#e5e7eb"
         accent = "#2563eb"
@@ -78,7 +78,7 @@ def build_css(theme: str = "dark") -> str:
         bg, sidebar, card, text, sub, border = "#0b0d12", "#141821", "#1a1f2b", "#e6e6e6", "#94a3b8", "#232838"
         accent = "#7dd3fc"
     return f"""
-window {{ background: {bg}; color: {text}; font-family: "Inter", "Ubuntu", sans-serif; }}
+window {{ background: {bg}; color: {text}; font-family: "Inter", "Ubuntu", sans-serif; font-size: {font_size}pt; }}
 .sidebar {{ background: {sidebar}; border-right: 1px solid {border}; }}
 .card {{ background: {card}; border-radius: 12px; padding: 14px; margin: 6px; border: 1px solid {border}; }}
 .title {{ font-size: 20px; font-weight: 700; color: {accent}; letter-spacing: 0.5px; }}
@@ -108,10 +108,12 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         self.css_provider = Gtk.CssProvider()
         try:
             from ..config import load_json_config
-            theme = load_json_config().get("theme", "dark")
+            cfg0 = load_json_config()
+            theme = cfg0.get("theme", "dark")
+            font_size = int(cfg0.get("font_size", 11))
         except Exception:
-            theme = "dark"
-        self.css_provider.load_from_data(build_css(theme).encode())
+            theme, font_size = "dark", 11
+        self.css_provider.load_from_data(build_css(theme, font_size).encode())
         Gtk.StyleContext.add_provider_for_screen(
             Gdk.Screen.get_default(), self.css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
 
@@ -371,6 +373,9 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             ("Retention days", "retention_days", str(cfg.get("retention_days", 14))),
             ("Webhook URLs (comma)", "webhook_urls", str(cfg.get("webhook_urls", ""))),
             ("Theme (dark/light/high-contrast)", "theme", str(cfg.get("theme", "dark"))),
+            ("SLO target %", "slo_target", str(cfg.get("slo_target", 99.0))),
+            ("SLO window (hours)", "slo_window_hours", str(cfg.get("slo_window_hours", 24))),
+            ("Font size (px)", "font_size", str(cfg.get("font_size", 11))),
             ("Reports enabled (true/false)", "report_enabled", str(cfg.get("report_enabled", False))),
             ("Report interval (hours)", "report_interval_hours", str(cfg.get("report_interval_hours", 24))),
             ("Report webhook URLs (comma)", "report_webhook_urls", str(cfg.get("report_webhook_urls", ""))),
@@ -399,12 +404,12 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
     def on_save_settings(self, *_):
         data = {k: v.get_text() for k, v in self.settings_entries.items()}
         # convert numeric/bool
-        for k in ("metrics_interval", "port_interval", "timeout", "retention_days", "report_interval_hours", "smtp_port"):
+        for k in ("metrics_interval", "port_interval", "timeout", "retention_days", "report_interval_hours", "smtp_port", "slo_window_hours", "font_size"):
             try:
                 data[k] = int(data[k])
             except ValueError:
                 pass
-        for k in ("cpu_warn", "cpu_crit", "mem_warn", "mem_crit", "disk_warn", "disk_crit"):
+        for k in ("cpu_warn", "cpu_crit", "mem_warn", "mem_crit", "disk_warn", "disk_crit", "slo_target"):
             try:
                 data[k] = float(data[k])
             except ValueError:
@@ -416,7 +421,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             save_json_config(data)
             self._info("Settings saved")
             try:
-                self.css_provider.load_from_data(build_css(data.get("theme", "dark")).encode())
+                self.css_provider.load_from_data(build_css(data.get("theme", "dark"), int(data.get("font_size", 11))).encode())
             except Exception:
                 pass
         except Exception as e:
@@ -989,8 +994,21 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         self._async(do(), cb)
 
     def on_key_press(self, widget, event):
-        if event.state & Gdk.ModifierType.CONTROL_MASK and event.keyval == Gdk.KEY_k:
+        ctrl = event.state & Gdk.ModifierType.CONTROL_MASK
+        if ctrl and event.keyval == Gdk.KEY_k:
             self.on_command_bar()
+            return True
+        if ctrl and event.keyval == Gdk.KEY_r:
+            self.refresh()
+            return True
+        if ctrl and event.keyval == Gdk.KEY_a:
+            self.on_ack_alert()
+            return True
+        if event.keyval == Gdk.KEY_F11:
+            if self.is_fullscreen():
+                self.unfullscreen()
+            else:
+                self.fullscreen()
             return True
         return False
 

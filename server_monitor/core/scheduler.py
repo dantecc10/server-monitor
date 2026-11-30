@@ -131,16 +131,22 @@ class Scheduler:
             from ..config import load_json_config
             cfg = load_json_config()
             target = float(cfg.get("slo_target", 99.0))
+            window = int(cfg.get("slo_window_hours", 24))
             for p in ports:
                 if not p.enabled:
                     continue
-                avail = await self.db.port_availability(p.id, 24)
+                avail = await self.db.port_availability(p.id, window)
                 if avail < target and len(checks_out) > 0:
+                    # burn rate: ratio of error rate to allowed error rate
+                    error_rate = (100.0 - avail) / 100.0
+                    allowed = (100.0 - target) / 100.0
+                    burn = (error_rate / allowed) if allowed > 0 else float("inf")
+                    sev = Severity.CRIT if burn >= 2.0 else Severity.WARN
                     key = f"{server.id}:slo:{p.id}"
                     if self.alerts._cooldown_ok(key):
                         from .models import Alert, Severity
-                        a = Alert(server_id=server.id, port_id=p.id, severity=Severity.WARN, kind="slo",
-                                  message=f"SLO breach: {p.name} availability {avail:.2f}% < {target}% (24h)")
+                        a = Alert(server_id=server.id, port_id=p.id, severity=sev, kind="slo",
+                                  message=f"SLO breach: {p.name} availability {avail:.2f}% < {target}% ({window}h), burn_rate={burn:.2f}")
                         await self.db.add_alert(a)
                         self.alerts._notify(a)
         except Exception as e:
