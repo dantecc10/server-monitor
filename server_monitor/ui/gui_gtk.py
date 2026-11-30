@@ -570,6 +570,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         completion.set_minimum_key_length(1)
         self.cmdline.set_completion(completion)
         self.cmdline.connect("activate", self.on_cmdline_activate)
+        self.cmdline.connect("changed", self.on_cmdline_cursor)
         box.pack_start(self.cmdline, False, False, 0)
         GLib.idle_add(self.refresh_completion)
 
@@ -922,6 +923,12 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             await _DB.add_command_history(self._selected_server or "", cmd)
         self._async(save(), lambda r: self.refresh_completion())
 
+    def on_cmdline_cursor(self, entry, *_):
+        sid = getattr(self, "local_session_id", "")
+        if sid:
+            self.send_team_event({"type": "cursor", "session_id": sid,
+                                  "data": entry.get_text(), "server_id": self._selected_server or ""})
+
     def on_cmdline_activate(self, entry, *_):
         cmd = entry.get_text().strip()
         if not cmd:
@@ -931,6 +938,10 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self._error("Open a terminal first"); return
         term.feed_child((cmd + "\n").encode())
         self._log_command(cmd)
+        sid = getattr(self, "local_session_id", "")
+        if sid:
+            self.send_team_event({"type": "input", "session_id": sid, "data": cmd,
+                                  "server_id": self._selected_server or ""})
         entry.set_text("")
 
     # ---------- refresh ----------
@@ -2140,9 +2151,21 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         leave = Gtk.Button(label="Leave"); leave.connect("clicked", self.on_leave_team)
         export = Gtk.Button(label="Export encrypted"); export.connect("clicked", self.on_export_workspace)
         importb = Gtk.Button(label="Import encrypted"); importb.connect("clicked", self.on_import_workspace)
-        for b in (join, leave, export, importb):
+        connect = Gtk.Button(label="Connect WS"); connect.connect("clicked", self.on_team_connect)
+        disconnect = Gtk.Button(label="Disconnect WS"); disconnect.connect("clicked", self.on_team_disconnect)
+        for b in (join, leave, export, importb, connect, disconnect):
             btnbox.pack_start(b, False, False, 0)
         box.pack_start(btnbox, False, False, 0)
+
+        self.team_status = Gtk.Label(label="WS: disconnected")
+        self.team_status.set_halign(Gtk.Align.START)
+        box.pack_start(self.team_status, False, False, 0)
+        self.team_events_view = Gtk.TextView()
+        self.team_events_view.set_editable(False)
+        self.team_events_view.set_monospace(True)
+        self.team_events_buffer = self.team_events_view.get_buffer()
+        ev_scroll = Gtk.ScrolledWindow(); ev_scroll.add(self.team_events_view)
+        box.pack_start(ev_scroll, True, True, 0)
         self._add_tab(box, "Team")
 
     def _current_workspace_id(self):
@@ -2193,6 +2216,46 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self.local_session_id = None
             self.refresh_team()
         self._async(do(), cb)
+
+    def on_team_status(self, status):
+        GLib.idle_add(lambda: self.team_status.set_text(f"WS: {status}"))
+
+    def on_team_event(self, event):
+        from ..core.team_ws_client import format_event
+        line = format_event(event) + "\n"
+        def append():
+            buf = self.team_events_buffer
+            buf.insert(buf.get_end_iter(), line)
+            if event.get("type") == "presence":
+                self.refresh_team()
+        GLib.idle_add(append)
+
+    def on_team_connect(self, *_):
+        wid = self._current_workspace_id()
+        if not wid:
+            self._error("Select a workspace first"); return
+        try:
+            from ..config import load_json_config
+            base = load_json_config().get("sync_api_url", "http://127.0.0.1:8765")
+        except Exception:
+            base = "http://127.0.0.1:8765"
+        url = base.replace("http://", "ws://").replace("https://", "wss://") + f"/ws/teams/{wid}"
+        from ..core.team_ws_client import TeamWSClient
+        self.team_ws = TeamWSClient(url, self.on_team_event, self.on_team_status)
+        self.team_ws.start()
+        self._info(f"Connecting to {url}")
+
+    def on_team_disconnect(self, *_):
+        ws = getattr(self, "team_ws", None)
+        if ws:
+            ws.stop()
+            self.team_ws = None
+            self.team_status.set_text("WS: disconnected")
+
+    def send_team_event(self, payload):
+        ws = getattr(self, "team_ws", None)
+        if ws:
+            ws.send(payload)
 
     def on_export_workspace(self, *_):
         wid = self._current_workspace_id()
