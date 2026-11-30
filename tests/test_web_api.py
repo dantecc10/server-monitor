@@ -298,6 +298,14 @@ async def test_team_websocket_presence(tmp_path):
                 ack = ws2.receive_json()
                 assert ack["type"] == "alert_ack" and ack["alert_id"] == a.id
                 assert (await db.list_alerts(unacked_only=True)) == []
+                from datetime import datetime, timedelta
+                now = datetime.utcnow(); end = now + timedelta(hours=1)
+                ws2.send_json({"type": "maintenance", "session_id": s2["id"],
+                               "window": {"name": "deploy", "server_id": "srv1",
+                                          "start": now.isoformat(), "end": end.isoformat()}})
+                mw = ws1.receive_json()
+                assert mw["type"] == "maintenance" and mw["window"]["name"] == "deploy"
+                assert len(await db.list_maintenance_windows()) == 1
         sched.stop(); ssh.close_all(); await db.close()
     finally:
         config.DB_PATH = old

@@ -549,6 +549,14 @@ def create_app(db, state, ssh, sched):
                         "sessions": await db.list_sessions(wid),
                         "event": data,
                     }, exclude=ws)
+                elif kind == "maintenance":
+                    from ...core.models import MaintenanceWindow
+                    p = data.get("window", {})
+                    w = MaintenanceWindow(**{k: v for k, v in p.items()
+                                             if k in MaintenanceWindow.__dataclass_fields__})
+                    await db.add_maintenance_window(w)
+                    await _broadcast_team(wid, {"type": "maintenance", "from": data.get("session_id", ""),
+                                                "window": w.to_dict()}, exclude=ws)
                 elif kind == "alert_ack":
                     await db.ack_alert(data.get("alert_id", ""))
                     await _broadcast_team(wid, {

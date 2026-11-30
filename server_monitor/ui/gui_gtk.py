@@ -1936,6 +1936,9 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             async def do():
                 await _DB.add_maintenance_window(w)
             def cb(r):
+                sid = getattr(self, "local_session_id", "")
+                if sid:
+                    self.send_team_event({"type": "maintenance", "session_id": sid, "window": w.to_dict()})
                 self._info("Maintenance window created")
             self._async(do(), cb)
         dlg.destroy()
@@ -2642,6 +2645,8 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 self.apply_remote_layout(event.get("layout", {}))
             if event.get("type") == "alert_ack":
                 self._refresh_alerts()
+            if event.get("type") == "maintenance":
+                self._info("Maintenance window received from team")
             if event.get("type") == "chat":
                 msg = event.get("message", {})
                 self._append_chat(msg.get("user_id", "?"), msg.get("message", ""))
