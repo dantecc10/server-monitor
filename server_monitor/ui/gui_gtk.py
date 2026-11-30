@@ -29,7 +29,7 @@ except Exception:
     HAS_VTE = False
 
 from ..config import ensure_dirs, DB_PATH, DEFAULT_SYSTEM_PORTS
-from ..core.db import Database
+from ..core.db import create_database
 from ..core.state import StateStore
 from ..core.ssh import SSHManager
 from ..core.scheduler import Scheduler
@@ -54,7 +54,7 @@ def _start_backend():
     async def main():
         global _DB, _STATE, _SSH, _SCHED
         ensure_dirs()
-        _DB = Database(str(DB_PATH))
+        _DB = create_database(str(DB_PATH))
         await _DB.connect()
         _STATE = StateStore()
         _SSH = SSHManager()

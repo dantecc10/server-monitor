@@ -10,7 +10,7 @@ gi.require_version("Gdk", "4.0")
 from gi.repository import Gtk, Adw, Gio, GLib
 
 from ...config import DB_PATH, ensure_dirs
-from ...core.db import Database
+from ...core.db import create_database
 from ...core.state import StateStore
 from ...core.ssh import SSHManager
 from ...core.scheduler import Scheduler
@@ -217,7 +217,7 @@ def _run_backend_on_loop(loop):
     global _DB, _STATE, _SCHED
     async def main():
         ensure_dirs()
-        _DB = Database(str(DB_PATH))
+        _DB = create_database(str(DB_PATH))
         await _DB.connect()
         _STATE = StateStore()
         ssh = SSHManager()

@@ -9,7 +9,7 @@ from textual.widgets import Header, Footer, DataTable, Static
 from textual.containers import Container
 
 from ..config import ensure_dirs, DB_PATH
-from ..core.db import Database
+from ..core.db import create_database
 from ..core.state import StateStore
 from ..core.ssh import SSHManager
 from ..core.scheduler import Scheduler
@@ -31,7 +31,7 @@ class ServerMonitorTUI(App):
 
     async def on_mount(self):
         ensure_dirs()
-        self.db = Database(str(DB_PATH))
+        self.db = create_database(str(DB_PATH))
         await self.db.connect()
         self.state = StateStore()
         ssh = SSHManager()

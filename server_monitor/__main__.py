@@ -6,7 +6,7 @@ import logging
 import sys
 
 from .config import ensure_dirs, LOG_DIR
-from .core.db import Database
+from .core.db import create_database
 from .core.state import StateStore
 from .core.ssh import SSHManager
 from .core.scheduler import Scheduler
@@ -27,7 +27,7 @@ def setup_logging(level=logging.INFO):
 async def bootstrap():
     ensure_dirs()
     from .config import DB_PATH
-    db = Database(str(DB_PATH))
+    db = create_database(str(DB_PATH))
     await db.connect()
     state = StateStore()
     ssh = SSHManager()

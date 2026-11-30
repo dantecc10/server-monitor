@@ -899,3 +899,17 @@ class Database:
         import json
         rows = await self.recent_metrics(server_id, limit)
         return json.dumps([m.to_dict() for m in rows], indent=2)
+
+
+def create_database(path_or_dsn: str):
+    """Return a SQLite or PostgreSQL database adapter.
+
+    PostgreSQL is selected when ``path_or_dsn`` starts with ``postgres://`` or
+    ``postgresql://`` (or when ``SERVER_MONITOR_DB_URL`` is set).
+    """
+    import os
+    dsn = os.environ.get("SERVER_MONITOR_DB_URL", "") or path_or_dsn
+    if str(dsn).startswith(("postgres://", "postgresql://")):
+        from .db_postgres import PostgresDatabase
+        return PostgresDatabase(dsn)
+    return Database(str(dsn))

@@ -9,4 +9,5 @@ Documentación técnica y de usuario.
 - [Seguridad](SECURITY.md)
 - [Despliegue](DEPLOYMENT.md)
 - [Solución de problemas](TROUBLESHOOTING.md)
+- [Persistencia PostgreSQL](POSTGRESQL.md)
 - [Roadmap](ROADMAP.md)
