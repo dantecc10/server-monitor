@@ -2302,6 +2302,16 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         broadcast_box.pack_start(bbtn, False, False, 0)
         box.pack_start(broadcast_box, False, False, 0)
 
+        chatbox = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.chat_view = Gtk.TextView(); self.chat_view.set_editable(False); self.chat_view.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+        self.chat_buffer = self.chat_view.get_buffer()
+        chat_scroll = Gtk.ScrolledWindow(); chat_scroll.add(self.chat_view)
+        chat_entry = Gtk.Entry(); chat_entry.set_placeholder_text("Team chat message...")
+        chat_entry.connect("activate", self.on_chat_send)
+        chatbox.pack_start(chat_scroll, True, True, 0)
+        chatbox.pack_start(chat_entry, False, False, 0)
+        box.pack_start(chatbox, False, False, 100)
+
         self.team_status = Gtk.Label(label="WS: disconnected")
         self.team_status.set_halign(Gtk.Align.START)
         box.pack_start(self.team_status, False, False, 0)
@@ -2421,6 +2431,18 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 await _DB.revoke_host(sid, uid)
         def cb(r): self._info("Host share updated")
         self._async(do(), cb)
+
+    def on_chat_send(self, entry, *_):
+        text = entry.get_text().strip()
+        if not text: return
+        from ..config import load_json_config
+        user = load_json_config().get("team_user", "local-user")
+        self.send_team_event({"type": "chat", "user": user, "message": text})
+        self._append_chat(user, text)
+        entry.set_text("")
+
+    def _append_chat(self, user, text):
+        self.chat_buffer.insert(self.chat_buffer.get_end_iter(), f"[{user}] {text}\n")
 
     def on_broadcast(self, *_):
         cmd = self.broadcast_entry.get_text().strip()
@@ -2615,6 +2637,9 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                         self._select_server(remote_server, broadcast=False)
             if event.get("type") == "layout":
                 self.apply_remote_layout(event.get("layout", {}))
+            if event.get("type") == "chat":
+                msg = event.get("message", {})
+                self._append_chat(msg.get("user_id", "?"), msg.get("message", ""))
             if event.get("type") == "snippet" and _DB is not None:
                 from ..core.models import Snippet
                 sn = Snippet.from_dict(event.get("snippet", {}))

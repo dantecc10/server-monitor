@@ -287,6 +287,10 @@ async def test_team_websocket_presence(tmp_path):
                 sn = ws1.receive_json()
                 assert sn["type"] == "snippet" and sn["snippet"]["command"] == "df -h"
                 assert any(s.command == "df -h" for s in await db.list_snippets())
+                ws1.send_json({"type": "chat", "user": "alice", "message": "hello team"})
+                chat = ws2.receive_json()
+                assert chat["type"] == "chat" and chat["message"]["message"] == "hello team"
+                assert (await db.list_chat(w.id))[0]["message"] == "hello team"
         sched.stop(); ssh.close_all(); await db.close()
     finally:
         config.DB_PATH = old

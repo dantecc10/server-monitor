@@ -214,6 +214,10 @@ def create_app(db, state, ssh, sched):
                            ",".join(payload.get("servers", [])), payload.get("command", ""))
         return {"results": result}
 
+    @app.get("/api/workspaces/{wid}/chat")
+    async def chat_history(wid: str):
+        return {"messages": await db.list_chat(wid)}
+
     @app.get("/api/audit")
     async def audit_log(limit: int = 200, action: str = "", authorization: str | None = Header(None)):
         user = await current_user(authorization)
@@ -545,6 +549,9 @@ def create_app(db, state, ssh, sched):
                         "sessions": await db.list_sessions(wid),
                         "event": data,
                     }, exclude=ws)
+                elif kind == "chat":
+                    msg = await db.add_chat(wid, data.get("user", "guest"), data.get("message", ""))
+                    await _broadcast_team(wid, {"type": "chat", "message": msg}, exclude=ws)
                 elif kind == "snippet":
                     sn = Snippet(name=data.get("name", ""), command=data.get("command", ""),
                                  description=data.get("description", ""),

@@ -142,6 +142,14 @@ CREATE TABLE IF NOT EXISTS workspaces (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS chat_messages (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    user_id TEXT NOT NULL DEFAULT '',
+    message TEXT NOT NULL,
+    created_at TEXT NOT NULL
+);
+
 CREATE TABLE IF NOT EXISTS audit_log (
     id TEXT PRIMARY KEY,
     actor TEXT NOT NULL DEFAULT '',
@@ -519,6 +527,22 @@ class Database:
         cur = await self.conn.execute("SELECT server_id FROM workspace_servers WHERE workspace_id=?", (wid,))
         rows = await cur.fetchall()
         return [r["server_id"] for r in rows]
+
+    # ---------- team chat ----------
+    async def add_chat(self, wid: str, user_id: str, message: str) -> dict:
+        import uuid
+        m = {"id": uuid.uuid4().hex[:12], "workspace_id": wid, "user_id": user_id,
+             "message": message, "created_at": __import__("datetime").datetime.utcnow().isoformat()}
+        await self.conn.execute(
+            "INSERT INTO chat_messages (id,workspace_id,user_id,message,created_at) VALUES (?,?,?,?,?)",
+            (m["id"], wid, user_id, message, m["created_at"]))
+        await self.conn.commit()
+        return m
+
+    async def list_chat(self, wid: str, limit: int = 100) -> list[dict]:
+        cur = await self.conn.execute(
+            "SELECT * FROM chat_messages WHERE workspace_id=? ORDER BY created_at DESC LIMIT ?", (wid, limit))
+        return [dict(r) for r in reversed(await cur.fetchall())]
 
     # ---------- audit log ----------
     async def audit(self, actor: str, action: str, target_type: str = "", target_id: str = "", details: str = "") -> None:
