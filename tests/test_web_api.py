@@ -38,6 +38,31 @@ async def test_collab_api(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_sync_endpoints(tmp_path):
+    import server_monitor.config as config
+    old = config.DB_PATH
+    config.DB_PATH = tmp_path / "syncapi.db"
+    try:
+        db = Database(str(config.DB_PATH))
+        await db.connect()
+        state = StateStore(); ssh = SSHManager(); sched = Scheduler(db, state, ssh)
+        app = create_app(db, state, ssh, sched)
+        from server_monitor.core.models import Workspace
+        w = Workspace(name="Team")
+        await db.add_workspace(w)
+        from fastapi.testclient import TestClient
+        with TestClient(app) as c:
+            token = c.get(f"/api/workspaces/{w.id}/export", params={"passphrase": "pw"}).json()["token"]
+            assert token.startswith("gAAAAA")
+            r = c.post("/api/workspaces/import", json={"token": token, "passphrase": "pw"})
+            assert r.status_code == 200
+            assert r.json()["name"] == "Team (imported)"
+        sched.stop(); ssh.close_all(); await db.close()
+    finally:
+        config.DB_PATH = old
+
+
+@pytest.mark.asyncio
 async def test_team_websocket_presence(tmp_path):
     import server_monitor.config as config
     old = config.DB_PATH

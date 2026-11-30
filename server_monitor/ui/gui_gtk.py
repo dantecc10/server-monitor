@@ -486,6 +486,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             ("Default port profile (minimal/standard/all)", "default_port_profile", str(cfg.get("default_port_profile", "minimal"))),
             ("SSH host key policy (auto/reject)", "ssh_host_key_policy", str(cfg.get("ssh_host_key_policy", "auto"))),
             ("Team username", "team_user", str(cfg.get("team_user", "local-user"))),
+            ("Sync API URL", "sync_api_url", str(cfg.get("sync_api_url", "http://127.0.0.1:8765"))),
             ("Reports enabled (true/false)", "report_enabled", str(cfg.get("report_enabled", False))),
             ("Report interval (hours)", "report_interval_hours", str(cfg.get("report_interval_hours", 24))),
             ("Report webhook URLs (comma)", "report_webhook_urls", str(cfg.get("report_webhook_urls", ""))),
@@ -2137,7 +2138,9 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         btnbox = Gtk.Box(spacing=6)
         join = Gtk.Button(label="Join workspace session"); join.connect("clicked", self.on_join_team)
         leave = Gtk.Button(label="Leave"); leave.connect("clicked", self.on_leave_team)
-        for b in (join, leave):
+        export = Gtk.Button(label="Export encrypted"); export.connect("clicked", self.on_export_workspace)
+        importb = Gtk.Button(label="Import encrypted"); importb.connect("clicked", self.on_import_workspace)
+        for b in (join, leave, export, importb):
             btnbox.pack_start(b, False, False, 0)
         box.pack_start(btnbox, False, False, 0)
         self._add_tab(box, "Team")
@@ -2189,6 +2192,76 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         def cb(r):
             self.local_session_id = None
             self.refresh_team()
+        self._async(do(), cb)
+
+    def on_export_workspace(self, *_):
+        wid = self._current_workspace_id()
+        if not wid or _DB is None:
+            self._error("Select a workspace first"); return
+        dlg = Gtk.Dialog(title="Export workspace", transient_for=self, flags=0)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = dlg.get_content_area(); box.set_spacing(6); box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        e_pass = Gtk.Entry(); e_pass.set_visibility(False)
+        hb = Gtk.Box(spacing=6); l = Gtk.Label(label="Passphrase"); l.set_size_request(120, -1); l.set_halign(Gtk.Align.START)
+        hb.pack_start(l, False, False, 0); hb.pack_start(e_pass, True, True, 0); box.pack_start(hb, False, False, 0)
+        dlg.show_all(); resp = dlg.run()
+        if resp != Gtk.ResponseType.OK:
+            dlg.destroy(); return
+        passphrase = e_pass.get_text()
+        dlg.destroy()
+
+        async def do():
+            from ..config import load_json_config
+            from ..core.sync_client import SyncClient
+            from ..core.sync import export_workspace
+            cfg = load_json_config()
+            base = cfg.get("sync_api_url", "http://127.0.0.1:8765")
+            try:
+                return await SyncClient(base).export_workspace(wid, passphrase)
+            except Exception:
+                return await export_workspace(_DB, wid, passphrase, cfg)
+        def cb(res):
+            if isinstance(res, Exception):
+                self._error(str(res)); return
+            dlg2 = Gtk.Dialog(title="Encrypted token", transient_for=self, flags=0)
+            dlg2.add_buttons(Gtk.STOCK_CLOSE, Gtk.ResponseType.CLOSE)
+            tb = Gtk.TextView(); tb.set_editable(False); tb.set_wrap_mode(Gtk.WrapMode.WORD_CHAR)
+            tb.get_buffer().set_text(res)
+            sc = Gtk.ScrolledWindow(); sc.add(tb)
+            dlg2.get_content_area().pack_start(sc, True, True, 0)
+            dlg2.set_default_size(600, 240); dlg2.show_all(); dlg2.run(); dlg2.destroy()
+        self._async(do(), cb)
+
+    def on_import_workspace(self, *_):
+        dlg = Gtk.Dialog(title="Import workspace", transient_for=self, flags=0)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = dlg.get_content_area(); box.set_spacing(6); box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        e_token = Gtk.Entry(); e_pass = Gtk.Entry(); e_pass.set_visibility(False)
+        for lab, w in (("Token", e_token), ("Passphrase", e_pass)):
+            hb = Gtk.Box(spacing=6); l = Gtk.Label(label=lab); l.set_size_request(120, -1); l.set_halign(Gtk.Align.START)
+            hb.pack_start(l, False, False, 0); hb.pack_start(w, True, True, 0); box.pack_start(hb, False, False, 0)
+        dlg.show_all(); resp = dlg.run()
+        if resp != Gtk.ResponseType.OK:
+            dlg.destroy(); return
+        token, passphrase = e_token.get_text(), e_pass.get_text()
+        dlg.destroy()
+
+        async def do():
+            from ..config import load_json_config
+            from ..core.sync_client import SyncClient
+            from ..core.sync import import_workspace
+            cfg = load_json_config()
+            base = cfg.get("sync_api_url", "http://127.0.0.1:8765")
+            try:
+                return await SyncClient(base).import_workspace(token, passphrase)
+            except Exception:
+                w = await import_workspace(_DB, token, passphrase, cfg)
+                return w.to_dict()
+        def cb(res):
+            if isinstance(res, Exception):
+                self._error(str(res)); return
+            self.refresh_workspaces()
+            self._info("Workspace imported")
         self._async(do(), cb)
 
     def broadcast_view(self):

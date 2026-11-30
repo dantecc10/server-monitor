@@ -113,11 +113,11 @@ def create_app(db, state, ssh, sched):
         return {"ok": True}
 
     @app.get("/api/workspaces/{wid}/export")
-    async def export_ws(wid: str):
+    async def export_ws(wid: str, passphrase: str = ""):
         from ...core.sync import export_workspace
         from ...config import load_json_config
         try:
-            token = await export_workspace(db, wid, cfg=load_json_config())
+            token = await export_workspace(db, wid, passphrase or None, load_json_config())
             return {"token": token}
         except Exception as e:
             raise HTTPException(400, str(e))
@@ -127,7 +127,7 @@ def create_app(db, state, ssh, sched):
         from ...core.sync import import_workspace
         from ...config import load_json_config
         try:
-            w = await import_workspace(db, payload.get("token", ""), cfg=load_json_config())
+            w = await import_workspace(db, payload.get("token", ""), payload.get("passphrase") or None, load_json_config())
             return w.to_dict()
         except Exception as e:
             raise HTTPException(400, str(e))
