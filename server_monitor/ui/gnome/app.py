@@ -79,6 +79,33 @@ class GnomeWindow(Adw.ApplicationWindow):
         scroll2.set_child(self.port_list)
         self.stack.add_titled_with_icon(scroll2, "ports", "Ports", "network-server-symbolic")
 
+        # Terminal (Termius-like shell over SSH)
+        term_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        term_box.set_margin_top(8); term_box.set_margin_start(8); term_box.set_margin_end(8)
+        term_bar = Gtk.Box(spacing=6)
+        connect_btn = Gtk.Button(label="Connect SSH")
+        connect_btn.connect("clicked", lambda *_: self.gnome_connect_shell())
+        close_btn = Gtk.Button(label="Close shell")
+        close_btn.connect("clicked", lambda *_: self.gnome_close_shell())
+        term_bar.append(connect_btn); term_bar.append(close_btn)
+        self.gnome_term_view = Gtk.TextView()
+        self.gnome_term_view.set_editable(False)
+        self.gnome_term_view.set_monospace(True)
+        self.gnome_term_buffer = self.gnome_term_view.get_buffer()
+        term_scroll = Gtk.ScrolledWindow(); term_scroll.set_child(self.gnome_term_view)
+        self.gnome_cmd_entry = Gtk.Entry()
+        self.gnome_cmd_entry.set_placeholder_text("command...")
+        self.gnome_cmd_entry.connect("activate", self.gnome_send_command)
+        term_box.append(term_bar); term_box.append(term_scroll); term_box.append(self.gnome_cmd_entry)
+        self.stack.add_titled_with_icon(term_box, "terminal", "Terminal", "utilities-terminal-symbolic")
+        self.gnome_shell = None
+        self.gnome_shell_thread = None
+
+        # Snippets
+        self.gnome_snippet_list = Gtk.ListBox()
+        snippet_scroll = Gtk.ScrolledWindow(); snippet_scroll.set_child(self.gnome_snippet_list)
+        self.stack.add_titled_with_icon(snippet_scroll, "snippets", "Snippets", "edit-symbolic")
+
         # Alerts
         self.alert_list = Gtk.ListBox()
         scroll3 = Gtk.ScrolledWindow()
@@ -131,8 +158,74 @@ class GnomeWindow(Adw.ApplicationWindow):
             if self._selected:
                 self._refresh_selected()
             self._refresh_alerts()
+            self.refresh_gnome_snippets()
         self._call(fetch(), cb)
         return True
+
+    def gnome_append_term(self, text):
+        def add():
+            buf = self.gnome_term_buffer
+            buf.insert(buf.get_end_iter(), text)
+        GLib.idle_add(add)
+
+    def gnome_connect_shell(self, *_):
+        sid = self._selected
+        if not sid or _DB is None:
+            return
+        async def do():
+            s = await _DB.get_server(sid)
+            from ...core.ssh import SSHConnection
+            conn = SSHConnection(s)
+            conn.connect()
+            channel = conn.client.invoke_shell()
+            return conn, channel
+        def cb(res):
+            if isinstance(res, Exception):
+                self.gnome_append_term(f"error: {res}\n"); return
+            conn, channel = res
+            self.gnome_shell = (conn, channel)
+            import threading, time
+            def reader():
+                while self.gnome_shell:
+                    try:
+                        if channel.recv_ready():
+                            self.gnome_append_term(channel.recv(4096).decode("utf-8", "replace"))
+                        time.sleep(0.1)
+                    except Exception:
+                        break
+            self.gnome_shell_thread = threading.Thread(target=reader, daemon=True)
+            self.gnome_shell_thread.start()
+            self.gnome_append_term(f"Connected to {sid}\n")
+        self._call(do(), cb)
+
+    def gnome_close_shell(self, *_):
+        self.gnome_shell = None
+        conn = getattr(self, "_gnome_conn", None)
+        if conn:
+            conn.close()
+
+    def gnome_send_command(self, entry, *_):
+        cmd = entry.get_text().strip()
+        if not cmd or not self.gnome_shell:
+            return
+        conn, channel = self.gnome_shell
+        self._gnome_conn = conn
+        channel.send(cmd + "\n")
+        entry.set_text("")
+        async def save():
+            await _DB.add_command_history(self._selected or "", cmd)
+        self._call(save(), lambda r: None)
+
+    def refresh_gnome_snippets(self):
+        if _DB is None: return
+        async def do(): return await _DB.list_snippets()
+        def cb(res):
+            if isinstance(res, Exception) or res is None: return
+            self.gnome_snippet_list.remove_all()
+            for s in res:
+                row = Adw.ActionRow(title=s.name, subtitle=s.command)
+                self.gnome_snippet_list.append(row)
+        self._call(do(), cb)
 
     def on_server_selected(self, listbox, row):
         if row is None:

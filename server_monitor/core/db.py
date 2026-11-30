@@ -142,6 +142,18 @@ CREATE TABLE IF NOT EXISTS workspaces (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS invitations (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    email TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'viewer',
+    token TEXT NOT NULL,
+    status TEXT NOT NULL DEFAULT 'pending',
+    invited_by TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    responded_at TEXT
+);
+
 CREATE TABLE IF NOT EXISTS email_tokens (
     id TEXT PRIMARY KEY,
     user_id TEXT NOT NULL,
@@ -497,6 +509,41 @@ class Database:
         cur = await self.conn.execute("SELECT server_id FROM workspace_servers WHERE workspace_id=?", (wid,))
         rows = await cur.fetchall()
         return [r["server_id"] for r in rows]
+
+    # ---------- team invitations ----------
+    async def create_invitation(self, wid: str, email: str, role: str, invited_by: str, token: str) -> dict:
+        import uuid
+        iid = uuid.uuid4().hex[:12]
+        await self.conn.execute(
+            """INSERT INTO invitations (id,workspace_id,email,role,token,status,invited_by,created_at)
+            VALUES (?,?,?,?,?,'pending',?,?)""",
+            (iid, wid, email, role, token, invited_by, __import__("datetime").datetime.utcnow().isoformat()))
+        await self.conn.commit()
+        return {"id": iid, "workspace_id": wid, "email": email, "role": role, "token": token, "status": "pending"}
+
+    async def list_invitations(self, wid: str = None) -> list[dict]:
+        if wid:
+            cur = await self.conn.execute("SELECT * FROM invitations WHERE workspace_id=? ORDER BY created_at", (wid,))
+        else:
+            cur = await self.conn.execute("SELECT * FROM invitations ORDER BY created_at")
+        return [dict(r) for r in await cur.fetchall()]
+
+    async def get_invitation(self, token: str) -> dict | None:
+        cur = await self.conn.execute("SELECT * FROM invitations WHERE token=?", (token,))
+        r = await cur.fetchone()
+        return dict(r) if r else None
+
+    async def respond_invitation(self, token: str, accept: bool) -> dict | None:
+        inv = await self.get_invitation(token)
+        if not inv or inv["status"] != "pending":
+            return None
+        status = "accepted" if accept else "rejected"
+        await self.conn.execute(
+            "UPDATE invitations SET status=?, responded_at=? WHERE token=?",
+            (status, __import__("datetime").datetime.utcnow().isoformat(), token))
+        await self.conn.commit()
+        inv["status"] = status
+        return inv
 
     # ---------- sharing ----------
     async def grant_workspace(self, wid: str, user_id: str, role: str) -> None:

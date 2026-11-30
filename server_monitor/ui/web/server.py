@@ -157,6 +157,42 @@ def create_app(db, state, ssh, sched):
         await db.revoke_host(sid, user_id)
         return {"ok": True}
 
+    @app.post("/api/workspaces/{wid}/invite")
+    async def invite(wid: str, payload: dict, authorization: str | None = Header(None)):
+        user = await current_user(authorization)
+        _require_manager(user)
+        return await db.create_invitation(wid, payload.get("email", ""), payload.get("role", "viewer"),
+                                          user.id if user else "", new_token())
+
+    @app.get("/api/workspaces/{wid}/invitations")
+    async def invitations(wid: str):
+        return {"invitations": await db.list_invitations(wid)}
+
+    @app.post("/api/invitations/{token}/accept")
+    async def accept_invitation(token: str, payload: dict):
+        inv = await db.get_invitation(token)
+        if not inv or inv["status"] != "pending":
+            raise HTTPException(400, "invalid invitation")
+        email = inv["email"]
+        u = await db.get_user(email)
+        if not u:
+            username = payload.get("username") or email.split("@")[0]
+            if await db.get_user(username):
+                raise HTTPException(400, "username exists")
+            u = User(id=__import__("uuid").uuid4().hex[:12], username=username, email=email,
+                     password_hash=hash_password(payload.get("password", "")), role=inv["role"])
+            await db.add_user(u)
+        await db.grant_workspace(inv["workspace_id"], u.id, inv["role"])
+        await db.respond_invitation(token, True)
+        return {"ok": True, "user": u.to_dict()}
+
+    @app.post("/api/invitations/{token}/reject")
+    async def reject_invitation(token: str):
+        inv = await db.respond_invitation(token, False)
+        if not inv:
+            raise HTTPException(400, "invalid invitation")
+        return {"ok": True}
+
     @app.get("/api/me/can")
     async def me_can(action: str, authorization: str | None = Header(None)):
         user = await current_user(authorization)

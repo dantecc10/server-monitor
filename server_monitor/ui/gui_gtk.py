@@ -2248,7 +2248,8 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         gh = Gtk.Button(label="Grant host"); gh.connect("clicked", lambda *_: self.on_share_host(True))
         rh = Gtk.Button(label="Revoke host"); rh.connect("clicked", lambda *_: self.on_share_host(False))
         au = Gtk.Button(label="Add local user"); au.connect("clicked", self.on_add_local_user)
-        for w in (Gtk.Label(label="Share"), self.share_user_combo, self.share_role_combo, gw, rw, gh, rh, au):
+        inv = Gtk.Button(label="Invite by email"); inv.connect("clicked", self.on_invite_email)
+        for w in (Gtk.Label(label="Share"), self.share_user_combo, self.share_role_combo, gw, rw, gh, rh, au, inv):
             sharebox.pack_start(w, False, False, 0)
         box.pack_start(sharebox, False, False, 0)
         GLib.idle_add(self.refresh_share_users)
@@ -2359,6 +2360,33 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 await _DB.revoke_host(sid, uid)
         def cb(r): self._info("Host share updated")
         self._async(do(), cb)
+
+    def on_invite_email(self, *_):
+        wid = self._current_workspace_id()
+        if not wid or _DB is None:
+            self._error("Select a workspace first"); return
+        dlg = Gtk.Dialog(title="Invite by email", transient_for=self, flags=0)
+        dlg.add_buttons(Gtk.STOCK_CANCEL, Gtk.ResponseType.CANCEL, Gtk.STOCK_OK, Gtk.ResponseType.OK)
+        box = dlg.get_content_area(); box.set_spacing=6; box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        e_email = Gtk.Entry(); e_email.set_placeholder_text("user@example.org")
+        role = Gtk.ComboBoxText(); role.append_text("viewer"); role.append_text("admin"); role.set_active(0)
+        for lab, w in (("Email", e_email), ("Role", role)):
+            hb = Gtk.Box(spacing=6); l = Gtk.Label(label=lab); l.set_size_request(100, -1); l.set_halign(Gtk.Align.START)
+            hb.pack_start(l, False, False, 0); hb.pack_start(w, True, True, 0); box.pack_start(hb, False, False, 0)
+        dlg.show_all(); resp = dlg.run()
+        if resp == Gtk.ResponseType.OK:
+            from ..core.security import new_token
+            email = e_email.get_text(); r = "admin" if role.get_active() == 1 else "viewer"
+            dlg.destroy()
+            async def do():
+                return await _DB.create_invitation(wid, email, r, "local-user", new_token())
+            def cb(res):
+                if isinstance(res, Exception):
+                    self._error(str(res)); return
+                self._info(f"Invitation created for {email}: token {res['token']}")
+            self._async(do(), cb)
+        else:
+            dlg.destroy()
 
     def on_add_local_user(self, *_):
         dlg = Gtk.Dialog(title="Add local user", transient_for=self, flags=0)

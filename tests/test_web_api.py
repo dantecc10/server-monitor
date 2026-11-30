@@ -39,6 +39,40 @@ async def test_collab_api(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_team_invitation_flow(tmp_path):
+    import server_monitor.config as config
+    old = config.DB_PATH
+    config.DB_PATH = tmp_path / "invite.db"
+    try:
+        db = Database(str(config.DB_PATH))
+        await db.connect()
+        state = StateStore(); ssh = SSHManager(); sched = Scheduler(db, state, ssh)
+        app = create_app(db, state, ssh, sched)
+        from server_monitor.core.models import Workspace, User
+        from server_monitor.core.auth import hash_password
+        w = Workspace(name="Team"); await db.add_workspace(w)
+        await db.add_user(User(username="owner", password_hash=hash_password("pw"), role="owner"))
+        from fastapi.testclient import TestClient
+        with TestClient(app) as c:
+            token = c.post("/api/auth/login", json={"username": "owner", "password": "pw"}).json()["token"]
+            h = {"Authorization": f"Bearer {token}"}
+            r = c.post(f"/api/workspaces/{w.id}/invite",
+                       json={"email": "alice@example.org", "role": "admin"}, headers=h)
+            assert r.status_code == 200
+            itoken = r.json()["token"]
+            assert c.get(f"/api/workspaces/{w.id}/invitations").json()["invitations"][0]["status"] == "pending"
+            r = c.post(f"/api/invitations/{itoken}/accept", json={"username": "alice", "password": "pw2"})
+            assert r.status_code == 200 and r.json()["user"]["role"] == "admin"
+            assert len(await db.workspace_shares(w.id)) == 1
+            assert c.post(f"/api/invitations/{itoken}/accept", json={}).status_code == 400
+            r2 = c.post(f"/api/workspaces/{w.id}/invite", json={"email": "bob@example.org"}, headers=h).json()["token"]
+            assert c.post(f"/api/invitations/{r2}/reject").status_code == 200
+        sched.stop(); ssh.close_all(); await db.close()
+    finally:
+        config.DB_PATH = old
+
+
+@pytest.mark.asyncio
 async def test_prometheus_metrics(tmp_path):
     import server_monitor.config as config
     old = config.DB_PATH
