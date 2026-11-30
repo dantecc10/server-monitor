@@ -44,6 +44,7 @@ class Server:
     password: str = ""
     group: str = ""
     client: str = ""          # multi-tenant / client grouping
+    jump_host: str = ""       # ProxyJump host (user@jump:port)
     tags: list[str] = field(default_factory=list)
     metrics_enabled: bool = True
     interval_s: int = 5

@@ -221,6 +221,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         self._build_snippets_tab()
         self._build_credentials_tab()
         self._build_tunnels_tab()
+        self._build_history_tab()
 
         # Start backend thread
         t = threading.Thread(target=_start_backend, daemon=True)
@@ -474,6 +475,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             ("SSH keepalive interval (s)", "ssh_keepalive_interval", str(cfg.get("ssh_keepalive_interval", 60))),
             ("SSH keepalive count", "ssh_keepalive_count", str(cfg.get("ssh_keepalive_count", 3))),
             ("Default port profile (minimal/standard/all)", "default_port_profile", str(cfg.get("default_port_profile", "minimal"))),
+            ("SSH host key policy (auto/reject)", "ssh_host_key_policy", str(cfg.get("ssh_host_key_policy", "auto"))),
             ("Reports enabled (true/false)", "report_enabled", str(cfg.get("report_enabled", False))),
             ("Report interval (hours)", "report_interval_hours", str(cfg.get("report_interval_hours", 24))),
             ("Report webhook URLs (comma)", "report_webhook_urls", str(cfg.get("report_webhook_urls", ""))),
@@ -765,6 +767,8 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                     ka, kc = 60, 3
                 cmd = ["ssh", "-tt", "-p", str(s.ssh_port),
                        "-o", f"ServerAliveInterval={ka}", "-o", f"ServerAliveCountMax={kc}"]
+                if s.jump_host:
+                    cmd += ["-J", s.jump_host]
                 envv = None
                 if s.auth_type.value == "key" and s.key_path:
                     cmd += ["-i", s.key_path]
@@ -985,6 +989,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self.refresh_credentials()
             self.refresh_tunnels()
             self.refresh_workspaces()
+            self.refresh_history()
 
         self._async(fetch(), cb)
         return True
@@ -1319,6 +1324,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 username=data["username"], auth_type=AuthType(data["auth_type"]),
                 key_path=data["key_path"], password=data["password"],
                 client=data.get("client", ""),
+                jump_host=data.get("jump_host", ""),
                 metrics_enabled=True,
             )
             await _DB.upsert_server(s)
@@ -1976,6 +1982,36 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         def cb(r): self.refresh_tunnels()
         self._async(do(), cb)
 
+    def _build_history_tab(self):
+        box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=6)
+        box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
+        self.history_list = Gtk.ListBox()
+        scroll = Gtk.ScrolledWindow(); scroll.add(self.history_list)
+        box.pack_start(scroll, True, True, 0)
+        clear = Gtk.Button(label="Clear history")
+        clear.connect("clicked", self.on_clear_history)
+        box.pack_start(clear, False, False, 0)
+        self._add_tab(box, "History")
+
+    def refresh_history(self):
+        if _DB is None or not hasattr(self, "history_list"): return
+        async def fetch(): return await _DB.list_command_history(None, 300)
+        def cb(res):
+            if isinstance(res, Exception) or res is None: return
+            for c in list(self.history_list.get_children()): self.history_list.remove(c)
+            for cmd in res:
+                row = Gtk.ListBoxRow()
+                lbl = Gtk.Label(label=cmd, halign=Gtk.Align.START)
+                row.add(lbl)
+                self.history_list.append(row)
+        self._async(fetch(), cb)
+
+    def on_clear_history(self, *_):
+        if _DB is None: return
+        async def do(): await _DB.clear_command_history()
+        def cb(r): self.refresh_history()
+        self._async(do(), cb)
+
     def on_ack_alert(self, *_):
         # ack first selected? For simplicity ack all unacked
         async def ack_all():
@@ -2021,7 +2057,8 @@ class AddServerDialog(Gtk.Dialog):
         fields = [("Name", "name", ""), ("Host", "host", ""), ("SSH Port", "ssh_port", "22"),
                   ("Username", "username", ""),
                   ("Key path", "key_path", ""), ("Password", "password", ""),
-                  ("Client/Project", "client", "")]
+                  ("Client/Project", "client", ""),
+                  ("ProxyJump (user@jump:port)", "jump_host", "")]
         for label, key, default in fields:
             hb = Gtk.Box(spacing=6)
             lab = Gtk.Label(label=label); lab.set_size_request(160, -1); lab.set_halign(Gtk.Align.START)

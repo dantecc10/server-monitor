@@ -19,6 +19,8 @@ async def test_command_history(tmp_path):
         await db.add_command_history("srv2", "docker ps")
         assert await db.list_command_history("srv1") == ["top", "ls -la"]
         assert "docker ps" in await db.list_command_history(None)
+        await db.clear_command_history("srv1")
+        assert await db.list_command_history("srv1") == []
         await db.close()
     finally:
         cfg.DB_PATH = old

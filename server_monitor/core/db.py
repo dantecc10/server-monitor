@@ -210,7 +210,8 @@ class Database:
         await self._conn.executescript(SCHEMA)
         # migrations
         for col, ddl in (("client", "ALTER TABLE servers ADD COLUMN client TEXT NOT NULL DEFAULT ''"),
-                         ("inventory", "ALTER TABLE servers ADD COLUMN inventory TEXT NOT NULL DEFAULT ''")):
+                         ("inventory", "ALTER TABLE servers ADD COLUMN inventory TEXT NOT NULL DEFAULT ''"),
+                         ("jump_host", "ALTER TABLE servers ADD COLUMN jump_host TEXT NOT NULL DEFAULT ''")):
             try:
                 await self._conn.execute(ddl)
             except Exception:
@@ -231,15 +232,15 @@ class Database:
     # ---------- servers ----------
     async def upsert_server(self, s: Server) -> None:
         await self.conn.execute(
-            """INSERT INTO servers (id,name,host,ssh_port,username,auth_type,key_path,password,grp,client,tags,metrics_enabled,interval_s,port_interval_s,created_at,last_seen,status,inventory)
-            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+            """INSERT INTO servers (id,name,host,ssh_port,username,auth_type,key_path,password,grp,client,jump_host,tags,metrics_enabled,interval_s,port_interval_s,created_at,last_seen,status,inventory)
+            VALUES (?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
             ON CONFLICT(id) DO UPDATE SET
             name=excluded.name,host=excluded.host,ssh_port=excluded.ssh_port,username=excluded.username,
             auth_type=excluded.auth_type,key_path=excluded.key_path,password=excluded.password,grp=excluded.grp,
-            client=excluded.client,tags=excluded.tags,metrics_enabled=excluded.metrics_enabled,interval_s=excluded.interval_s,
+            client=excluded.client,jump_host=excluded.jump_host,tags=excluded.tags,metrics_enabled=excluded.metrics_enabled,interval_s=excluded.interval_s,
             port_interval_s=excluded.port_interval_s,last_seen=excluded.last_seen,status=excluded.status,inventory=excluded.inventory""",
             (s.id, s.name, s.host, s.ssh_port, s.username, s.auth_type.value, s.key_path, s.password,
-             s.group, s.client, json.dumps(s.tags), int(s.metrics_enabled), s.interval_s, s.port_interval_s,
+             s.group, s.client, s.jump_host, json.dumps(s.tags), int(s.metrics_enabled), s.interval_s, s.port_interval_s,
              s.created_at, s.last_seen, s.status, s.inventory),
         )
         await self.conn.commit()
@@ -256,7 +257,7 @@ class Database:
             out.append(Server(
                 id=r["id"], name=r["name"], host=r["host"], ssh_port=r["ssh_port"],
                 username=r["username"], auth_type=AuthType(r["auth_type"]) if r["auth_type"] else AuthType.KEY, key_path=r["key_path"],
-                password=r["password"], group=r["grp"], client=(r["client"] if "client" in r.keys() else ""), tags=json.loads(r["tags"] or "[]"),
+                password=r["password"], group=r["grp"], client=(r["client"] if "client" in r.keys() else ""), jump_host=(r["jump_host"] if "jump_host" in r.keys() else ""), tags=json.loads(r["tags"] or "[]"),
                 metrics_enabled=bool(r["metrics_enabled"]), interval_s=r["interval_s"],
                 port_interval_s=r["port_interval_s"], created_at=r["created_at"],
                 last_seen=r["last_seen"], status=r["status"],
@@ -272,7 +273,7 @@ class Database:
         return Server(
             id=r["id"], name=r["name"], host=r["host"], ssh_port=r["ssh_port"],
             username=r["username"], auth_type=AuthType(r["auth_type"]) if r["auth_type"] else AuthType.KEY, key_path=r["key_path"],
-            password=r["password"], group=r["grp"], client=(r["client"] if "client" in r.keys() else ""), tags=json.loads(r["tags"] or "[]"),
+            password=r["password"], group=r["grp"], client=(r["client"] if "client" in r.keys() else ""), jump_host=(r["jump_host"] if "jump_host" in r.keys() else ""), tags=json.loads(r["tags"] or "[]"),
             metrics_enabled=bool(r["metrics_enabled"]), interval_s=r["interval_s"],
             port_interval_s=r["port_interval_s"], created_at=r["created_at"],
             last_seen=r["last_seen"], status=r["status"],
@@ -353,6 +354,13 @@ class Database:
             "INSERT INTO command_history (id,server_id,command,created_at) VALUES (?,?,?,?)",
             (uuid.uuid4().hex[:12], server_id, command, __import__("datetime").datetime.utcnow().isoformat()),
         )
+        await self.conn.commit()
+
+    async def clear_command_history(self, server_id: str = None) -> None:
+        if server_id:
+            await self.conn.execute("DELETE FROM command_history WHERE server_id=?", (server_id,))
+        else:
+            await self.conn.execute("DELETE FROM command_history")
         await self.conn.commit()
 
     async def list_command_history(self, server_id: str = None, limit: int = 200) -> list[str]:

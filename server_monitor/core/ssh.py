@@ -27,7 +27,19 @@ class SSHConnection:
             except Exception:
                 self.close()
         c = paramiko.SSHClient()
-        c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        try:
+            from ..config import load_json_config
+            policy = load_json_config().get("ssh_host_key_policy", "auto")
+        except Exception:
+            policy = "auto"
+        if policy == "reject":
+            c.set_missing_host_key_policy(paramiko.RejectPolicy())
+        else:
+            c.set_missing_host_key_policy(paramiko.AutoAddPolicy())
+        try:
+            c.load_system_host_keys()
+        except Exception:
+            pass
         kwargs = {
             "hostname": self.server.host,
             "port": self.server.ssh_port,
