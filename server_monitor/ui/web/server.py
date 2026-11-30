@@ -549,6 +549,12 @@ def create_app(db, state, ssh, sched):
                         "sessions": await db.list_sessions(wid),
                         "event": data,
                     }, exclude=ws)
+                elif kind == "alert_ack":
+                    await db.ack_alert(data.get("alert_id", ""))
+                    await _broadcast_team(wid, {
+                        "type": "alert_ack", "from": data.get("session_id", ""),
+                        "alert_id": data.get("alert_id", ""),
+                    }, exclude=ws)
                 elif kind == "chat":
                     msg = await db.add_chat(wid, data.get("user", "guest"), data.get("message", ""))
                     await _broadcast_team(wid, {"type": "chat", "message": msg}, exclude=ws)

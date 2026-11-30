@@ -1633,6 +1633,9 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         async def do():
             await _DB.ack_alert(alert_id)
         def cb(res):
+            sid = getattr(self, "local_session_id", "")
+            if sid:
+                self.send_team_event({"type": "alert_ack", "session_id": sid, "alert_id": alert_id})
             self._refresh_alerts()
         self._async(do(), cb)
 
@@ -2637,6 +2640,8 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                         self._select_server(remote_server, broadcast=False)
             if event.get("type") == "layout":
                 self.apply_remote_layout(event.get("layout", {}))
+            if event.get("type") == "alert_ack":
+                self._refresh_alerts()
             if event.get("type") == "chat":
                 msg = event.get("message", {})
                 self._append_chat(msg.get("user_id", "?"), msg.get("message", ""))
@@ -2775,7 +2780,12 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             alerts = await _DB.list_alerts(unacked_only=True, limit=500)
             for a in alerts:
                 await _DB.ack_alert(a.id)
+            return [a.id for a in alerts]
         def cb(res):
+            sid = getattr(self, "local_session_id", "")
+            if sid and isinstance(res, list):
+                for aid in res:
+                    self.send_team_event({"type": "alert_ack", "session_id": sid, "alert_id": aid})
             self.refresh()
         self._async(ack_all(), cb)
 

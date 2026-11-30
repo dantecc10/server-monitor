@@ -291,6 +291,13 @@ async def test_team_websocket_presence(tmp_path):
                 chat = ws2.receive_json()
                 assert chat["type"] == "chat" and chat["message"]["message"] == "hello team"
                 assert (await db.list_chat(w.id))[0]["message"] == "hello team"
+                from server_monitor.core.models import Alert, Severity
+                a = Alert(server_id="srv1", severity=Severity.WARN, kind="cpu", message="high")
+                await db.add_alert(a)
+                ws1.send_json({"type": "alert_ack", "session_id": s1["id"], "alert_id": a.id})
+                ack = ws2.receive_json()
+                assert ack["type"] == "alert_ack" and ack["alert_id"] == a.id
+                assert (await db.list_alerts(unacked_only=True)) == []
         sched.stop(); ssh.close_all(); await db.close()
     finally:
         config.DB_PATH = old
