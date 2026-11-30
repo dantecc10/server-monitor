@@ -140,6 +140,17 @@ CREATE TABLE IF NOT EXISTS workspaces (
     created_at TEXT NOT NULL
 );
 
+CREATE TABLE IF NOT EXISTS sessions (
+    id TEXT PRIMARY KEY,
+    workspace_id TEXT NOT NULL,
+    user_id TEXT NOT NULL DEFAULT '',
+    created_at TEXT NOT NULL,
+    last_seen TEXT NOT NULL,
+    view TEXT NOT NULL DEFAULT 'dashboard',
+    server_id TEXT NOT NULL DEFAULT '',
+    FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE
+);
+
 CREATE TABLE IF NOT EXISTS workspace_servers (
     workspace_id TEXT NOT NULL,
     server_id TEXT NOT NULL,
@@ -427,6 +438,51 @@ class Database:
         cur = await self.conn.execute("SELECT server_id FROM workspace_servers WHERE workspace_id=?", (wid,))
         rows = await cur.fetchall()
         return [r["server_id"] for r in rows]
+
+    # ---------- teams sessions / presence ----------
+    async def create_session(self, wid: str, user_id: str = "", view: str = "dashboard", server_id: str = "") -> dict:
+        import uuid
+        sid = uuid.uuid4().hex[:12]
+        now = __import__("datetime").datetime.utcnow().isoformat()
+        await self.conn.execute(
+            "INSERT INTO sessions (id,workspace_id,user_id,created_at,last_seen,view,server_id) VALUES (?,?,?,?,?,?,?)",
+            (sid, wid, user_id, now, now, view, server_id),
+        )
+        await self.conn.commit()
+        return {"id": sid, "workspace_id": wid, "user_id": user_id, "view": view, "server_id": server_id}
+
+    async def heartbeat(self, sid: str, view: str = None, server_id: str = None) -> None:
+        now = __import__("datetime").datetime.utcnow().isoformat()
+        if view is not None and server_id is not None:
+            await self.conn.execute(
+                "UPDATE sessions SET last_seen=?, view=?, server_id=? WHERE id=?", (now, view, server_id, sid))
+        else:
+            await self.conn.execute("UPDATE sessions SET last_seen=? WHERE id=?", (now, sid))
+        await self.conn.commit()
+
+    async def list_sessions(self, wid: str) -> list[dict]:
+        cur = await self.conn.execute("SELECT * FROM sessions WHERE workspace_id=? ORDER BY last_seen", (wid,))
+        rows = await cur.fetchall()
+        return [{"id": r["id"], "workspace_id": r["workspace_id"], "user_id": r["user_id"],
+                 "last_seen": r["last_seen"], "view": r["view"], "server_id": r["server_id"]} for r in rows]
+
+    async def end_session(self, sid: str) -> None:
+        await self.conn.execute("DELETE FROM sessions WHERE id=?", (sid,))
+        await self.conn.commit()
+
+    async def save_layout(self, wid: str, layout: dict) -> None:
+        import json
+        await self.conn.execute("UPDATE workspaces SET layout_json=? WHERE id=?", (json.dumps(layout), wid))
+        await self.conn.commit()
+
+    async def get_layout(self, wid: str) -> dict:
+        import json
+        cur = await self.conn.execute("SELECT layout_json FROM workspaces WHERE id=?", (wid,))
+        r = await cur.fetchone()
+        try:
+            return json.loads(r["layout_json"]) if r else {}
+        except Exception:
+            return {}
 
     # ---------- tunnels ----------
     async def add_tunnel(self, t: Tunnel) -> None:

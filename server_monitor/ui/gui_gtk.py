@@ -164,6 +164,10 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         sftp_btn.connect("clicked", lambda *_: self.on_sftp())
         hb.pack_start(sftp_btn)
 
+        split_view_btn = Gtk.Button(label="Split view")
+        split_view_btn.connect("clicked", lambda *_: self.toggle_split_view())
+        hb.pack_start(split_view_btn)
+
         self.search_entry = Gtk.SearchEntry()
         self.search_entry.set_placeholder_text("Filter servers...")
         self.search_entry.connect("search-changed", lambda *_: self.refresh())
@@ -209,6 +213,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
 
         # Right notebook
         self.notebook = Gtk.Notebook()
+        self.main_notebook = self.notebook
         paned.pack2(self.notebook, True, False)
 
         self._build_dashboard_tab()
@@ -234,6 +239,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         if getattr(self.args, "kiosk", False):
             self.fullscreen()
         self.show_all()
+        self._split_view = False
         self._setup_tray()
 
     # ---------- tabs ----------
@@ -533,6 +539,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
     def _build_terminal_tab(self):
         self.server_terminals = {}
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.term_box = box
         box.set_margin_top(8); box.set_margin_start(8); box.set_margin_end(8)
         btnbox = Gtk.Box(spacing=6)
         new_btn = Gtk.Button(label="+ New shell")
@@ -1619,6 +1626,44 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             if res:
                 self._selected_server = res[0]
         self._async(fetch(), cb)
+
+    def toggle_split_view(self, *_):
+        if not getattr(self, "main_paned", None):
+            return
+        enabled = not getattr(self, "_split_view", False)
+        wid = self.workspace_combo.get_active_id() if hasattr(self, "workspace_combo") else None
+        try:
+            if enabled and not self._split_view:
+                self.term_box.remove(self.term_notebook)
+                self.main_paned.remove(self.main_notebook)
+                self.split_paned = Gtk.Paned(orientation=Gtk.Orientation.VERTICAL)
+                self.split_paned.pack1(self.main_notebook, True, False)
+                bottom = Gtk.Box(orientation=Gtk.Orientation.VERTICAL)
+                bottom.pack_start(self.term_notebook, True, True, 0)
+                self.split_paned.pack2(bottom, True, False)
+                self.main_paned.pack2(self.split_paned, True, False)
+                self._split_view = True
+                self.show_all()
+            elif not enabled and self._split_view:
+                bottom = self.term_notebook.get_parent()
+                bottom.remove(self.term_notebook)
+                self.main_paned.remove(self.split_paned)
+                self.term_box.pack_start(self.term_notebook, True, True, 0)
+                self.main_paned.pack2(self.main_notebook, True, False)
+                self.split_paned.destroy()
+                self.split_paned = None
+                self._split_view = False
+                self.show_all()
+        except Exception as e:
+            self._error(f"Split view error: {e}")
+            return
+        if wid and _DB is not None:
+            async def save():
+                layout = await _DB.get_layout(wid)
+                layout["split_view"] = self._split_view
+                await _DB.save_layout(wid, layout)
+            self._async(save(), lambda r: None)
+        self._info("Split view " + ("on" if self._split_view else "off"))
 
     def toggle_focus_mode(self, *_):
         self._focus_mode = not getattr(self, "_focus_mode", False)

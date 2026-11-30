@@ -83,6 +83,34 @@ def create_app(db, state, ssh, sched):
             await db.set_workspace_servers(w.id, payload["servers"])
         return w.to_dict()
 
+    @app.get("/api/workspaces/{wid}/layout")
+    async def get_layout(wid: str):
+        return await db.get_layout(wid)
+
+    @app.post("/api/workspaces/{wid}/layout")
+    async def set_layout(wid: str, payload: dict):
+        await db.save_layout(wid, payload)
+        return {"ok": True}
+
+    @app.post("/api/workspaces/{wid}/sessions")
+    async def create_session(wid: str, payload: dict):
+        return await db.create_session(wid, payload.get("user_id", ""),
+                                       payload.get("view", "dashboard"), payload.get("server_id", ""))
+
+    @app.get("/api/workspaces/{wid}/sessions")
+    async def list_sessions(wid: str):
+        return {"sessions": await db.list_sessions(wid)}
+
+    @app.post("/api/sessions/{sid}/heartbeat")
+    async def heartbeat(sid: str, payload: dict):
+        await db.heartbeat(sid, payload.get("view"), payload.get("server_id"))
+        return {"ok": True}
+
+    @app.delete("/api/sessions/{sid}")
+    async def end_session(sid: str):
+        await db.end_session(sid)
+        return {"ok": True}
+
     @app.get("/api/workspaces/{wid}/export")
     async def export_ws(wid: str):
         from ...core.sync import export_workspace
