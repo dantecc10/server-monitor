@@ -13,6 +13,7 @@ gi.require_version("Adw", "1")
 from gi.repository import Gtk, Adw
 
 from ..gnome.app import GnomeApp, GnomeWindow
+from .compat import COSMIC_NATIVE, COSMIC_TOKENS, toolkit_name
 
 COSMIC_CSS = """
 window {
@@ -37,7 +38,8 @@ button {
 class CosmicWindow(GnomeWindow):
     def __init__(self, app):
         super().__init__(app)
-        self.set_title("Server Monitor — COSMIC")
+        suffix = "COSMIC native" if COSMIC_NATIVE else f"COSMIC-inspired ({toolkit_name()})"
+        self.set_title(f"Server Monitor — {suffix}")
         provider = Gtk.CssProvider()
         provider.load_from_data(COSMIC_CSS.encode())
         Gtk.StyleContext.add_provider_for_display(
