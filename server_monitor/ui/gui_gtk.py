@@ -828,7 +828,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             port = next((p for p in ports if p.id == port_id), None)
             if port is None:
                 return "Port not found"
-            from .core.ports import check_port
+            from ..core.ports import check_port
             pc = await check_port((await _DB.get_server(self._selected_server)).host, port, timeout=port.timeout_s)
             pc.server_id = self._selected_server
             pc.port_id = port.id
@@ -915,7 +915,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 return "Server not found"
             if s.host in ("localhost", "127.0.0.1", "local"):
                 return "Local server OK"
-            from .core.ssh import SSHConnection
+            from ..core.ssh import SSHConnection
             conn = SSHConnection(s)
             try:
                 conn.connect()
@@ -1301,7 +1301,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             async def do():
                 s = await _DB.get_server(sid)
                 if s is None: return []
-                from .core.ssh import SSHConnection
+                from ..core.ssh import SSHConnection
                 conn = SSHConnection(s)
                 def work():
                     conn.connect()
