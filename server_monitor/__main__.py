@@ -12,10 +12,10 @@ from .core.ssh import SSHManager
 from .core.scheduler import Scheduler
 
 
-def setup_logging():
+def setup_logging(level=logging.INFO):
     ensure_dirs()
     logging.basicConfig(
-        level=logging.INFO,
+        level=level,
         format="%(asctime)s [%(levelname)s] %(name)s: %(message)s",
         handlers=[
             logging.FileHandler(LOG_DIR / "monitor.log"),
@@ -45,11 +45,12 @@ def main():
     parser.add_argument("--kiosk", action="store_true", help="Fullscreen kiosk mode for GUI")
     parser.add_argument("--gnome", action="store_true", help="Launch GNOME (libadwaita) UI")
     parser.add_argument("--cosmic", action="store_true", help="Launch COSMIC DE UI")
+    parser.add_argument("--debug", action="store_true", help="Enable DEBUG logging")
     parser.add_argument("--web-host", default="0.0.0.0")
     parser.add_argument("--web-port", type=int, default=8765)
     args = parser.parse_args()
 
-    setup_logging()
+    setup_logging(logging.DEBUG if args.debug else logging.INFO)
 
     if args.gnome:
         from .ui.gnome import run_gnome

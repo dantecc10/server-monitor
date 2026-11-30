@@ -7,7 +7,7 @@ import logging
 from datetime import datetime, timezone
 from typing import Callable, Optional
 
-from .models import Server, Port, PortCheck
+from .models import Server, Port, PortCheck, Alert, Severity
 from .db import Database
 from .ssh import SSHManager
 from .metrics import collect_remote, collect_local, collect_inventory
@@ -76,6 +76,7 @@ class Scheduler:
             log.exception("server loop error %s: %s", server.id, e)
 
     async def _collect_metrics(self, server: Server) -> None:
+        log.debug("collecting metrics for %s (%s)", server.id, server.host)
         try:
             if server.host in ("localhost", "127.0.0.1", "local"):
                 m = await collect_local()
@@ -108,6 +109,7 @@ class Scheduler:
             await self.state.set_server_status(server.id, "offline")
 
     async def _check_ports(self, server: Server) -> None:
+        log.debug("checking ports for %s", server.id)
         try:
             ports = await self._ports_for(server.id)
         except Exception:
@@ -145,7 +147,6 @@ class Scheduler:
                     sev = Severity.CRIT if burn >= 2.0 else Severity.WARN
                     key = f"{server.id}:slo:{p.id}"
                     if self.alerts._cooldown_ok(key):
-                        from .models import Alert, Severity
                         a = Alert(server_id=server.id, port_id=p.id, severity=sev, kind="slo",
                                   message=f"SLO breach: {p.name} availability {avail:.2f}% < {target}% ({window}h), burn_rate={burn:.2f}")
                         await self.db.add_alert(a)

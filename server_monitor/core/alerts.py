@@ -50,6 +50,8 @@ class AlertManager:
         out: list[Alert] = []
         try:
             if await self.db.in_maintenance(server_id):
+                import logging
+                logging.getLogger("server_monitor.alerts").debug("alert suppressed (maintenance): %s", server_id)
                 return out
         except Exception:
             pass

@@ -38,6 +38,7 @@ python -m server_monitor --tui          # TUI
 python -m server_monitor --headless     # Scheduler only
 python -m server_monitor --gui --kiosk  # Kiosk mode
 python -m server_monitor --gnome        # GNOME native UI (GTK4/libadwaita)
+python -m server_monitor --gui --debug  # Verbose DEBUG logging to stdout + file
 python -m server_monitor --cosmic       # COSMIC-inspired UI
 ```
 
