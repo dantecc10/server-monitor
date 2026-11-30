@@ -11,6 +11,33 @@ from server_monitor.ui.web.server import create_app
 
 
 @pytest.mark.asyncio
+async def test_collab_api(tmp_path):
+    import server_monitor.config as config
+    old = config.DB_PATH
+    config.DB_PATH = tmp_path / "collab.db"
+    try:
+        db = Database(str(config.DB_PATH))
+        await db.connect()
+        state = StateStore(); ssh = SSHManager(); sched = Scheduler(db, state, ssh)
+        app = create_app(db, state, ssh, sched)
+        from fastapi.testclient import TestClient
+        with TestClient(app) as c:
+            r = c.post("/api/auth/register", json={"username": "owner", "password": "pw", "role": "owner"})
+            assert r.status_code == 200
+            r = c.post("/api/auth/login", json={"username": "owner", "password": "pw"})
+            assert r.status_code == 200
+            token = r.json()["token"]
+            r = c.get("/api/users", headers={"Authorization": f"Bearer {token}"})
+            assert r.status_code == 200 and len(r.json()) == 1
+            r = c.post("/api/workspaces", json={"name": "NOC", "owner_id": "x", "servers": []})
+            assert r.status_code == 200
+            assert c.get("/api/workspaces").json()[0]["name"] == "NOC"
+        sched.stop(); ssh.close_all(); await db.close()
+    finally:
+        config.DB_PATH = old
+
+
+@pytest.mark.asyncio
 async def test_servers_endpoint(tmp_path):
     # use temporary DB by monkeypatching module path
     import server_monitor.config as config

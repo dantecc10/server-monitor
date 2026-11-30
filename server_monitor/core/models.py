@@ -85,6 +85,41 @@ class MaintenanceWindow:
 
 
 @dataclass
+class User:
+    id: str = field(default_factory=new_id)
+    username: str = ""
+    password_hash: str = ""
+    role: str = "viewer"          # owner / admin / viewer
+    created_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+
+    def to_dict(self) -> dict[str, Any]:
+        d = asdict(self)
+        d.pop("password_hash", None)
+        return d
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "User":
+        return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
+
+
+@dataclass
+class Workspace:
+    id: str = field(default_factory=new_id)
+    name: str = ""
+    description: str = ""
+    owner_id: str = ""
+    layout_json: str = "{}"
+    created_at: str = field(default_factory=lambda: datetime.utcnow().isoformat())
+
+    def to_dict(self) -> dict[str, Any]:
+        return asdict(self)
+
+    @classmethod
+    def from_dict(cls, d: dict[str, Any]) -> "Workspace":
+        return cls(**{k: v for k, v in d.items() if k in cls.__dataclass_fields__})
+
+
+@dataclass
 class Tunnel:
     id: str = field(default_factory=new_id)
     server_id: str = ""

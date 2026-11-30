@@ -6,17 +6,27 @@ import asyncio
 import json
 from pathlib import Path
 
-from fastapi import FastAPI, WebSocket, WebSocketDisconnect
+from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Header, HTTPException
 from fastapi.responses import HTMLResponse, JSONResponse
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 
 from ...config import DEFAULT_SYSTEM_PORTS, load_json_config, ports_for_profile
-from ...core.models import Server, PortGroup, Port, AuthType, MaintenanceWindow, ServerTemplate, Snippet
+from ...core.models import Server, PortGroup, Port, AuthType, MaintenanceWindow, ServerTemplate, Snippet, User, Workspace
+from ...core.auth import hash_password, verify_password, can
 
 
 def create_app(db, state, ssh, sched):
     app = FastAPI(title="Server Monitor")
+    tokens: dict[str, str] = {}  # token -> user id
+
+    def current_user(authorization: str | None = None):
+        if not authorization:
+            return None
+        uid = tokens.get(authorization.replace("Bearer ", "").strip())
+        if not uid:
+            return None
+        return uid
     static_dir = Path(__file__).parent / "static"
     static_dir.mkdir(parents=True, exist_ok=True)
     if static_dir.exists():
@@ -28,6 +38,59 @@ def create_app(db, state, ssh, sched):
         if index_file.exists():
             return index_file.read_text()
         return "<h1>Server Monitor</h1><p>static/index.html missing</p>"
+
+    @app.post("/api/auth/register")
+    async def register(payload: dict):
+        import uuid
+        username = payload.get("username", "").strip()
+        if not username or await db.get_user(username):
+            raise HTTPException(400, "invalid user")
+        if not payload.get("password"):
+            raise HTTPException(400, "password required")
+        u = User(id=uuid.uuid4().hex[:12], username=username,
+                 password_hash=hash_password(payload["password"]),
+                 role=payload.get("role", "viewer"))
+        await db.add_user(u)
+        return u.to_dict()
+
+    @app.post("/api/auth/login")
+    async def login(payload: dict):
+        u = await db.get_user(payload.get("username", ""))
+        if not u or not verify_password(payload.get("password", ""), u.password_hash):
+            raise HTTPException(401, "invalid credentials")
+        import secrets
+        token = secrets.token_hex(16)
+        tokens[token] = u.id
+        return {"token": token, "user": u.to_dict()}
+
+    @app.get("/api/users")
+    async def users(authorization: str | None = Header(None)):
+        uid = current_user(authorization)
+        user = next((u for u in await db.list_users() if u.id == uid), None)
+        if not user or not can(user.role, "manage_users"):
+            raise HTTPException(403, "forbidden")
+        return [u.to_dict() for u in await db.list_users()]
+
+    @app.get("/api/workspaces")
+    async def list_ws():
+        return [w.to_dict() for w in await db.list_workspaces()]
+
+    @app.post("/api/workspaces")
+    async def create_ws(payload: dict):
+        w = Workspace(**{k: v for k, v in payload.items() if k in Workspace.__dataclass_fields__})
+        await db.add_workspace(w)
+        if "servers" in payload:
+            await db.set_workspace_servers(w.id, payload["servers"])
+        return w.to_dict()
+
+    @app.get("/api/workspaces/{wid}/servers")
+    async def ws_servers(wid: str):
+        return {"servers": await db.workspace_servers(wid)}
+
+    @app.post("/api/workspaces/{wid}/servers")
+    async def set_ws_servers(wid: str, payload: dict):
+        await db.set_workspace_servers(wid, payload.get("servers", []))
+        return {"ok": True}
 
     @app.get("/api/servers")
     async def list_servers():

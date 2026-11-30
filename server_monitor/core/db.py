@@ -8,7 +8,7 @@ from typing import Any, Optional
 
 import aiosqlite
 
-from .models import Server, PortGroup, Port, MetricSample, PortCheck, Alert, AuthType, MaintenanceWindow, ServerTemplate, Snippet, Credential, Tunnel
+from .models import Server, PortGroup, Port, MetricSample, PortCheck, Alert, AuthType, MaintenanceWindow, ServerTemplate, Snippet, Credential, Tunnel, User, Workspace
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS servers (
@@ -121,6 +121,31 @@ CREATE TABLE IF NOT EXISTS command_history (
     server_id TEXT NOT NULL DEFAULT '',
     command TEXT NOT NULL,
     created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS users (
+    id TEXT PRIMARY KEY,
+    username TEXT NOT NULL UNIQUE,
+    password_hash TEXT NOT NULL,
+    role TEXT NOT NULL DEFAULT 'viewer',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspaces (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    description TEXT NOT NULL DEFAULT '',
+    owner_id TEXT NOT NULL DEFAULT '',
+    layout_json TEXT NOT NULL DEFAULT '{}',
+    created_at TEXT NOT NULL
+);
+
+CREATE TABLE IF NOT EXISTS workspace_servers (
+    workspace_id TEXT NOT NULL,
+    server_id TEXT NOT NULL,
+    PRIMARY KEY (workspace_id, server_id),
+    FOREIGN KEY(workspace_id) REFERENCES workspaces(id) ON DELETE CASCADE,
+    FOREIGN KEY(server_id) REFERENCES servers(id) ON DELETE CASCADE
 );
 
 CREATE TABLE IF NOT EXISTS tunnels (
@@ -340,6 +365,60 @@ class Database:
                 "SELECT command FROM command_history ORDER BY created_at DESC LIMIT ?", (limit,))
         rows = await cur.fetchall()
         return [r["command"] for r in rows]
+
+    # ---------- users / workspaces (offline collaboration groundwork) ----------
+    async def add_user(self, u: User) -> None:
+        await self.conn.execute(
+            "INSERT INTO users (id,username,password_hash,role,created_at) VALUES (?,?,?,?,?)",
+            (u.id, u.username, u.password_hash, u.role, u.created_at),
+        )
+        await self.conn.commit()
+
+    async def get_user(self, username: str) -> User | None:
+        cur = await self.conn.execute("SELECT * FROM users WHERE username=?", (username,))
+        r = await cur.fetchone()
+        if not r:
+            return None
+        return User(id=r["id"], username=r["username"], password_hash=r["password_hash"],
+                    role=r["role"], created_at=r["created_at"])
+
+    async def list_users(self) -> list[User]:
+        cur = await self.conn.execute("SELECT * FROM users ORDER BY username")
+        rows = await cur.fetchall()
+        return [User(id=r["id"], username=r["username"], password_hash=r["password_hash"],
+                     role=r["role"], created_at=r["created_at"]) for r in rows]
+
+    async def delete_user(self, uid: str) -> None:
+        await self.conn.execute("DELETE FROM users WHERE id=?", (uid,))
+        await self.conn.commit()
+
+    async def add_workspace(self, w: Workspace) -> None:
+        await self.conn.execute(
+            """INSERT INTO workspaces (id,name,description,owner_id,layout_json,created_at)
+            VALUES (?,?,?,?,?,?)""",
+            (w.id, w.name, w.description, w.owner_id, w.layout_json, w.created_at),
+        )
+        await self.conn.commit()
+
+    async def list_workspaces(self) -> list[Workspace]:
+        cur = await self.conn.execute("SELECT * FROM workspaces ORDER BY name")
+        rows = await cur.fetchall()
+        return [Workspace(id=r["id"], name=r["name"], description=r["description"],
+                          owner_id=r["owner_id"], layout_json=r["layout_json"],
+                          created_at=r["created_at"]) for r in rows]
+
+    async def set_workspace_servers(self, wid: str, server_ids: list[str]) -> None:
+        await self.conn.execute("DELETE FROM workspace_servers WHERE workspace_id=?", (wid,))
+        await self.conn.executemany(
+            "INSERT INTO workspace_servers (workspace_id,server_id) VALUES (?,?)",
+            [(wid, sid) for sid in server_ids],
+        )
+        await self.conn.commit()
+
+    async def workspace_servers(self, wid: str) -> list[str]:
+        cur = await self.conn.execute("SELECT server_id FROM workspace_servers WHERE workspace_id=?", (wid,))
+        rows = await cur.fetchall()
+        return [r["server_id"] for r in rows]
 
     # ---------- tunnels ----------
     async def add_tunnel(self, t: Tunnel) -> None:

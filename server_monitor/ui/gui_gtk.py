@@ -134,6 +134,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
 
         # Header bar
         hb = Gtk.HeaderBar()
+        self.headerbar = hb
         hb.set_show_close_button(True)
         hb.set_title("Server Monitor")
         hb.set_subtitle("Real-time infrastructure monitoring")
@@ -172,16 +173,23 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         self.conn_label.get_style_context().add_class("status-online")
         hb.pack_end(self.conn_label)
 
+        self.workspace_combo = Gtk.ComboBoxText()
+        self.workspace_combo.set_tooltip_text("Workspace")
+        self.workspace_combo.connect("changed", self.on_workspace_changed)
+        hb.pack_end(self.workspace_combo)
+
         web_btn = Gtk.Button(label="Web")
         web_btn.connect("clicked", self.on_start_web)
         hb.pack_end(web_btn)
 
         # Main paned
         paned = Gtk.Paned(orientation=Gtk.Orientation.HORIZONTAL)
+        self.main_paned = paned
         self.add(paned)
 
         # Sidebar
         sidebar_box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
+        self.sidebar_box = sidebar_box
         sidebar_box.get_style_context().add_class("sidebar")
         sidebar_box.set_size_request(260, -1)
 
@@ -976,6 +984,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self.refresh_snippets()
             self.refresh_credentials()
             self.refresh_tunnels()
+            self.refresh_workspaces()
 
         self._async(fetch(), cb)
         return True
@@ -1550,6 +1559,9 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         if ctrl and event.keyval == Gdk.KEY_k:
             self.on_command_bar()
             return True
+        if ctrl and event.keyval == Gdk.KEY_f:
+            self.toggle_focus_mode()
+            return True
         if ctrl and event.keyval == Gdk.KEY_r:
             self.refresh()
             return True
@@ -1568,6 +1580,47 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 self.fullscreen()
             return True
         return False
+
+    def refresh_workspaces(self):
+        if _DB is None or not hasattr(self, "workspace_combo"):
+            return
+        async def fetch():
+            return await _DB.list_workspaces()
+        def cb(res):
+            if isinstance(res, Exception) or res is None:
+                return
+            active = self.workspace_combo.get_active_id()
+            self.workspace_combo.remove_all()
+            for w in res:
+                self.workspace_combo.append(w.id, w.name)
+            if active and any(w.id == active for w in res):
+                self.workspace_combo.set_active_id(active)
+            elif res:
+                self.workspace_combo.set_active(0)
+        self._async(fetch(), cb)
+
+    def on_workspace_changed(self, combo):
+        wid = combo.get_active_id()
+        if not wid or _DB is None:
+            return
+        async def fetch():
+            return await _DB.workspace_servers(wid)
+        def cb(res):
+            if isinstance(res, Exception) or res is None:
+                return
+            if res:
+                self._selected_server = res[0]
+        self._async(fetch(), cb)
+
+    def toggle_focus_mode(self, *_):
+        self._focus_mode = not getattr(self, "_focus_mode", False)
+        visible = not self._focus_mode
+        try:
+            self.headerbar.set_visible(visible)
+            self.sidebar_box.set_visible(visible)
+        except Exception:
+            pass
+        self._info("Focus mode " + ("on" if self._focus_mode else "off"))
 
     def _setup_tray(self):
         try:
