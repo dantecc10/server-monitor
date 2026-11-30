@@ -109,6 +109,12 @@ class Scheduler:
             await self.state.set_server_status(server.id, "offline")
 
     async def _check_ports(self, server: Server) -> None:
+        try:
+            from ..config import load_json_config
+            if not load_json_config().get("port_scanning_enabled", False):
+                return
+        except Exception:
+            return
         log.debug("checking ports for %s", server.id)
         try:
             ports = await self._ports_for(server.id)

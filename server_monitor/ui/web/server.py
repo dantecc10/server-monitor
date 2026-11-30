@@ -8,7 +8,7 @@ from pathlib import Path
 
 from fastapi import FastAPI, WebSocket, WebSocketDisconnect, Header, HTTPException, Request
 from fastapi.responses import JSONResponse
-from fastapi.responses import HTMLResponse, JSONResponse
+from fastapi.responses import HTMLResponse, JSONResponse, PlainTextResponse
 from fastapi.staticfiles import StaticFiles
 import uvicorn
 
@@ -236,6 +236,11 @@ def create_app(db, state, ssh, sched):
         servers = await db.list_servers()
         return [s.to_dict() for s in servers]
 
+    @app.get("/metrics", response_class=PlainTextResponse)
+    async def metrics():
+        from ...core.prometheus import render_metrics
+        return await render_metrics(db, state)
+
     @app.get("/api/status")
     async def status():
         return {"online": getattr(state, "online", True)}
@@ -251,7 +256,7 @@ def create_app(db, state, ssh, sched):
         g = PortGroup(server_id=s.id, name="System", description="Default system ports", is_system=True)
         await db.upsert_port_group(g)
         ports_to_add = []
-        profile = load_json_config().get("default_port_profile", "minimal")
+        profile = load_json_config().get("default_port_profile", "none")
         for pd in ports_for_profile(profile):
             ports_to_add.append(Port(group_id=g.id, name=pd["name"], number=pd["number"],
                      check_type=pd.get("check_type", "tcp"),

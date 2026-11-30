@@ -92,8 +92,10 @@ def ports_for_profile(profile: str = "minimal") -> list[dict[str, Any]]:
         enabled_set = STANDARD_PORTS
     elif profile == "all":
         enabled_set = {p["number"] for p in DEFAULT_SYSTEM_PORTS}
-    else:
+    elif profile == "minimal":
         enabled_set = MINIMAL_PORTS
+    else:  # none: no port scanning by default
+        enabled_set = set()
     return [{**p, "enabled": p["number"] in enabled_set} for p in DEFAULT_SYSTEM_PORTS]
 
 

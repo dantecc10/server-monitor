@@ -201,7 +201,7 @@ class GnomeWindow(Adw.ApplicationWindow):
             await _DB.upsert_server(s)
             g = PortGroup(server_id=s.id, name="System", is_system=True)
             await _DB.upsert_port_group(g)
-            profile = load_json_config().get("default_port_profile", "minimal")
+            profile = load_json_config().get("default_port_profile", "none")
             ports = [Port(group_id=g.id, name=p["name"], number=p["number"],
                           check_type=p.get("check_type", "tcp"), http_path=p.get("http_path", "/"),
                           expected_status=p.get("expected_status", 200), enabled=p.get("enabled", True))

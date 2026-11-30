@@ -39,6 +39,36 @@ async def test_collab_api(tmp_path):
 
 
 @pytest.mark.asyncio
+async def test_prometheus_metrics(tmp_path):
+    import server_monitor.config as config
+    old = config.DB_PATH
+    config.DB_PATH = tmp_path / "metrics.db"
+    try:
+        db = Database(str(config.DB_PATH))
+        await db.connect()
+        state = StateStore(); ssh = SSHManager(); sched = Scheduler(db, state, ssh)
+        from server_monitor.core.models import Server, MetricSample
+        s = Server(name="web-01", host="10.0.0.1", status="online")
+        await db.upsert_server(s)
+        m = MetricSample(server_id=s.id, cpu_percent=42.5, mem_percent=61.0,
+                         disk_percent=70.0, load1=0.5, proc_count=100)
+        await state.set_metric(s.id, m)
+        app = create_app(db, state, ssh, sched)
+        from fastapi.testclient import TestClient
+        with TestClient(app) as c:
+            r = c.get("/metrics")
+            assert r.status_code == 200
+            text = r.text
+            assert "server_monitor_build_info" in text
+            assert 'server_monitor_up{id="' in text
+            assert "server_monitor_cpu_percent" in text and "42.5" in text
+            assert "server_monitor_mem_percent" in text and "61.0" in text
+        sched.stop(); ssh.close_all(); await db.close()
+    finally:
+        config.DB_PATH = old
+
+
+@pytest.mark.asyncio
 async def test_email_verification_recovery_and_rate_limit(tmp_path):
     import server_monitor.config as config
     old = config.DB_PATH

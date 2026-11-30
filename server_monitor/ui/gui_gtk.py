@@ -424,9 +424,14 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         self.port_enabled_only = Gtk.CheckButton(label="Enabled only")
         self.port_enabled_only.set_active(True)
         self.port_enabled_only.connect("toggled", lambda *_: self._refresh_selected())
+        from ..config import load_json_config
+        self.scanning_toggle = Gtk.CheckButton(label="Port scanning")
+        self.scanning_toggle.set_active(bool(load_json_config().get("port_scanning_enabled", False)))
+        self.scanning_toggle.connect("toggled", self.on_scanning_toggled)
         filterbox.pack_start(Gtk.Label(label="Filter"), False, False, 0)
         filterbox.pack_start(self.port_filter, False, False, 0)
         filterbox.pack_start(self.port_enabled_only, False, False, 0)
+        filterbox.pack_start(self.scanning_toggle, False, False, 0)
         box.pack_start(filterbox, False, False, 0)
 
         btnbox = Gtk.Box(spacing=6)
@@ -497,7 +502,8 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             ("Terminal theme (Dracula/Nord/Solarized Dark/Gruvbox/One Dark)", "terminal_theme", str(cfg.get("terminal_theme", "Dracula"))),
             ("SSH keepalive interval (s)", "ssh_keepalive_interval", str(cfg.get("ssh_keepalive_interval", 60))),
             ("SSH keepalive count", "ssh_keepalive_count", str(cfg.get("ssh_keepalive_count", 3))),
-            ("Default port profile (minimal/standard/all)", "default_port_profile", str(cfg.get("default_port_profile", "minimal"))),
+            ("Default port profile (none/minimal/standard/all)", "default_port_profile", str(cfg.get("default_port_profile", "none"))),
+            ("Port scanning enabled (true/false)", "port_scanning_enabled", str(cfg.get("port_scanning_enabled", False))),
             ("SSH host key policy (auto/reject)", "ssh_host_key_policy", str(cfg.get("ssh_host_key_policy", "auto"))),
             ("Team username", "team_user", str(cfg.get("team_user", "local-user"))),
             ("Sync API URL", "sync_api_url", str(cfg.get("sync_api_url", "http://127.0.0.1:8765"))),
@@ -539,7 +545,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 data[k] = float(data[k])
             except ValueError:
                 pass
-        for k in ("notifications", "sound", "report_enabled"):
+        for k in ("notifications", "sound", "report_enabled", "port_scanning_enabled"):
             data[k] = data[k].strip().lower() in ("true", "1", "yes", "on")
         try:
             from ..config import save_json_config
@@ -1397,7 +1403,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 await _DB.upsert_port_group(g)
                 ports_to_add = []
                 from ..config import load_json_config, ports_for_profile
-                profile = load_json_config().get("default_port_profile", "minimal")
+                profile = load_json_config().get("default_port_profile", "none")
                 for pd in ports_for_profile(profile):
                     ports_to_add.append(Port(group_id=g.id, name=pd["name"], number=pd["number"],
                              check_type=pd.get("check_type", "tcp"),
@@ -1486,6 +1492,13 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self._selected_server = None
             self.refresh()
         self._async(delete(), cb)
+
+    def on_scanning_toggled(self, button, *_):
+        from ..config import load_json_config, save_json_config
+        cfg = load_json_config()
+        cfg["port_scanning_enabled"] = bool(button.get_active())
+        save_json_config(cfg)
+        self._info("Port scanning " + ("enabled" if button.get_active() else "disabled"))
 
     def on_set_all_ports(self, enabled):
         sid = self._selected_server
