@@ -101,7 +101,9 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
     def __init__(self, app, args=None):
         super().__init__(application=app, title="Server Monitor")
         self.args = args
-        self.set_default_size(1280, 760)
+        self.set_default_size(1180, 700)
+        self.set_size_request(360, 220)
+        self.set_resizable(True)
         self._selected_server: Optional[str] = None
 
         # CSS
@@ -111,8 +113,13 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             cfg0 = load_json_config()
             theme = cfg0.get("theme", "dark")
             font_size = int(cfg0.get("font_size", 11))
+            zoom = int(cfg0.get("ui_zoom", 100))
         except Exception:
-            theme, font_size = "dark", 11
+            theme, font_size, zoom = "dark", 11, 100
+        try:
+            Gtk.Settings.get_default().set_property("gtk-dpi", int(96 * zoom / 100))
+        except Exception:
+            pass
         self.css_provider.load_from_data(build_css(theme, font_size).encode())
         Gtk.StyleContext.add_provider_for_screen(
             Gdk.Screen.get_default(), self.css_provider, Gtk.STYLE_PROVIDER_PRIORITY_APPLICATION)
@@ -197,6 +204,12 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         self.show_all()
 
     # ---------- tabs ----------
+    def _add_tab(self, box, label):
+        scroll = Gtk.ScrolledWindow()
+        scroll.set_policy(Gtk.PolicyType.AUTOMATIC, Gtk.PolicyType.AUTOMATIC)
+        scroll.add(box)
+        self.notebook.append_page(scroll, Gtk.Label(label=label))
+
     def _build_dashboard_tab(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
         box.set_margin_top(12); box.set_margin_start(12); box.set_margin_end(12)
@@ -221,7 +234,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self.fig = Figure(figsize=(6, 2.2), dpi=90)
             self.ax = self.fig.add_subplot(111)
             self.canvas = FigureCanvasGTK3Agg(self.fig)
-            self.canvas.set_size_request(-1, 180)
+            self.canvas.set_size_request(-1, 140)
             box.pack_start(self.canvas, False, False, 6)
 
         # ports table
@@ -247,7 +260,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         sc.add(self.ports_tree)
         box.pack_start(sc, True, True, 0)
 
-        self.notebook.append_page(box, Gtk.Label(label="Dashboard"))
+        self._add_tab(box, "Dashboard")
 
     def _make_card(self, title, value):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=4)
@@ -290,7 +303,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         btnbox.pack_start(inv_btn, False, False, 0)
         btnbox.pack_start(tpl_btn, False, False, 0)
         box.pack_start(btnbox, False, False, 0)
-        self.notebook.append_page(box, Gtk.Label(label="Servers"))
+        self._add_tab(box, "Servers")
 
     def _build_ports_tab(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -325,7 +338,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         for b in (addg, addp):
             btnbox.pack_start(b, False, False, 0)
         box.pack_start(btnbox, False, False, 0)
-        self.notebook.append_page(box, Gtk.Label(label="Ports"))
+        self._add_tab(box, "Ports")
 
     def _build_alerts_tab(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -344,7 +357,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         ack_btn = Gtk.Button(label="Acknowledge selected")
         ack_btn.connect("clicked", self.on_ack_alert)
         box.pack_start(ack_btn, False, False, 0)
-        self.notebook.append_page(box, Gtk.Label(label="Alerts"))
+        self._add_tab(box, "Alerts")
 
     def _build_settings_tab(self):
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=8)
@@ -377,6 +390,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             ("SLO target %", "slo_target", str(cfg.get("slo_target", 99.0))),
             ("SLO window (hours)", "slo_window_hours", str(cfg.get("slo_window_hours", 24))),
             ("Font size (px)", "font_size", str(cfg.get("font_size", 11))),
+            ("UI zoom %", "ui_zoom", str(cfg.get("ui_zoom", 100))),
             ("Reports enabled (true/false)", "report_enabled", str(cfg.get("report_enabled", False))),
             ("Report interval (hours)", "report_interval_hours", str(cfg.get("report_interval_hours", 24))),
             ("Report webhook URLs (comma)", "report_webhook_urls", str(cfg.get("report_webhook_urls", ""))),
@@ -400,12 +414,12 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         btn.connect("clicked", self.on_save_settings)
         box.pack_start(btn, False, False, 0)
 
-        self.notebook.append_page(box, Gtk.Label(label="Settings"))
+        self._add_tab(box, "Settings")
 
     def on_save_settings(self, *_):
         data = {k: v.get_text() for k, v in self.settings_entries.items()}
         # convert numeric/bool
-        for k in ("metrics_interval", "port_interval", "timeout", "retention_days", "report_interval_hours", "smtp_port", "slo_window_hours", "font_size"):
+        for k in ("metrics_interval", "port_interval", "timeout", "retention_days", "report_interval_hours", "smtp_port", "slo_window_hours", "font_size", "ui_zoom"):
             try:
                 data[k] = int(data[k])
             except ValueError:
@@ -423,6 +437,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             self._info("Settings saved")
             try:
                 self.css_provider.load_from_data(build_css(data.get("theme", "dark"), int(data.get("font_size", 11))).encode())
+                Gtk.Settings.get_default().set_property("gtk-dpi", int(96 * int(data.get("ui_zoom", 100)) / 100))
             except Exception:
                 pass
         except Exception as e:
