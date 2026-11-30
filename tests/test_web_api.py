@@ -282,6 +282,11 @@ async def test_team_websocket_presence(tmp_path):
                 lay = ws2.receive_json()
                 assert lay["type"] == "layout" and lay["layout"]["split_view"] is True
                 assert (await db.get_layout(w.id))["split_view"] is True
+                ws2.send_json({"type": "snippet", "session_id": s2["id"],
+                               "name": "Check disk", "command": "df -h", "description": "shared"})
+                sn = ws1.receive_json()
+                assert sn["type"] == "snippet" and sn["snippet"]["command"] == "df -h"
+                assert any(s.command == "df -h" for s in await db.list_snippets())
         sched.stop(); ssh.close_all(); await db.close()
     finally:
         config.DB_PATH = old

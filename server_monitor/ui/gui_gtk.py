@@ -653,6 +653,11 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             def cb(r):
                 self.refresh_snippets()
                 self.refresh_completion()
+                sid = getattr(self, "local_session_id", "")
+                if sid:
+                    self.send_team_event({"type": "snippet", "session_id": sid,
+                                          "name": s.name, "command": s.command,
+                                          "description": s.description, "tags": s.tags})
             self._async(do(), cb)
         else:
             dlg.destroy()
@@ -2552,6 +2557,12 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                         self._select_server(remote_server, broadcast=False)
             if event.get("type") == "layout":
                 self.apply_remote_layout(event.get("layout", {}))
+            if event.get("type") == "snippet" and _DB is not None:
+                from ..core.models import Snippet
+                sn = Snippet.from_dict(event.get("snippet", {}))
+                async def save_snip():
+                    await _DB.add_snippet(sn)
+                self._async(save_snip(), lambda r: (self.refresh_snippets(), self.refresh_completion()))
         GLib.idle_add(apply_event)
 
     def _update_viewer_badges(self, sessions):

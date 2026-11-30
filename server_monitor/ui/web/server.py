@@ -520,6 +520,14 @@ def create_app(db, state, ssh, sched):
                         "sessions": await db.list_sessions(wid),
                         "event": data,
                     }, exclude=ws)
+                elif kind == "snippet":
+                    sn = Snippet(name=data.get("name", ""), command=data.get("command", ""),
+                                 description=data.get("description", ""),
+                                 tags=data.get("tags", []))
+                    await db.add_snippet(sn)
+                    await _broadcast_team(wid, {
+                        "type": "snippet", "from": data.get("session_id", ""), "snippet": sn.to_dict(),
+                    }, exclude=ws)
                 elif kind == "layout":
                     await db.save_layout(wid, data.get("layout", {}))
                     await _broadcast_team(wid, {
