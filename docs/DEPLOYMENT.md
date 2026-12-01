@@ -8,6 +8,24 @@ python3 -m venv .venv
 .venv/bin/python -m server_monitor --gui
 ```
 
+## Entrega constante (CI/CD)
+
+El workflow `.github/workflows/release.yml` produce artefactos continuamente:
+
+| Evento | Versión | Release |
+|---|---|---|
+| tag `vX.Y.Z` | `X.Y.Z` | Sí (notas automáticas) |
+| push a `main` | `dev-<sha>` | No (artefacto) |
+| schedule diario 03:00 UTC | `nightly-YYYYMMDD` | No (artefacto) |
+| `workflow_dispatch` | `dev-<sha>` | No (artefacto) |
+
+Artefactos:
+- Linux: `ServerMonitor-<version>-x86_64.AppImage` + `checksums.txt`.
+- Windows: `ServerMonitor-<version>-windows-x64.exe`.
+- Retención: 30 días.
+
+El AppImage se genera con `appimagetool --appimage-extract-and-run`, sin depender de FUSE en el runner, siguiendo el patrón del workflow `audit-merge`.
+
 ## Docker
 
 ```bash

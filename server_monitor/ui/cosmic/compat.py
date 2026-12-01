@@ -5,9 +5,16 @@ introspection bindings on most distributions. This module detects availability
 and provides a documented, feature-parity fallback based on GTK4/libadwaita
 with COSMIC design tokens. When bindings become available, ``COSMIC_NATIVE``
 will be True and the UI can be migrated without changing the core.
+
+Additional detection methods (environment variables, desktop session) can be
+added here as libcosmic matures. The ``register_native_backend`` hook allows
+injecting a real backend when bindings land.
 """
 
 from __future__ import annotations
+
+import glob
+import os
 
 import gi
 
@@ -15,12 +22,8 @@ COSMIC_NATIVE = False
 COSMIC_VERSION = ""
 
 
-def _detect() -> tuple[bool, str]:
-    # Pure filesystem detection: querying gi.require_version or importing
-    # gi.repository eagerly can load Gtk 4 and conflict with Gtk 3 in the
-    # classic GUI test suite.
-    import glob
-    import os
+def _detect_fs() -> tuple[bool, str]:
+    """Detect libcosmic via GI type libraries (original filesystem check)."""
     dirs = ["/usr/lib/x86_64-linux-gnu/girepository-1.0",
             "/usr/lib/girepository-1.0",
             "/usr/local/lib/girepository-1.0"]
@@ -33,7 +36,33 @@ def _detect() -> tuple[bool, str]:
     return False, ""
 
 
-COSMIC_NATIVE, COSMIC_VERSION = _detect()
+def _detect_env() -> tuple[bool, str]:
+    """Detect libcosmic via desktop environment environment variables.
+
+    Some distributions set DESKTOP_SESSION or XDG_CURRENT_DESKTOP to
+    "cosmic" or "COSMIC" when the COSMIC DE is active.
+    """
+    vars_ = [
+        "DESKTOP_SESSION",
+        "XDG_CURRENT_DESKTOP",
+        "GDM_SESSION",
+    ]
+    for var in vars_:
+        val = os.environ.get(var, "")
+        if val and "cosmic" in str(val).lower():
+            return True, val
+    return False, ""
+
+
+def detect() -> tuple[bool, str]:
+    """Try filesystem detection first, then environment-based detection."""
+    found, ver = _detect_fs()
+    if found:
+        return found, ver
+    return _detect_env()
+
+
+COSMIC_NATIVE, COSMIC_VERSION = detect()
 
 # COSMIC-inspired design tokens (palette, spacing, radii).
 COSMIC_TOKENS = {

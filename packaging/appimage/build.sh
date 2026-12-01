@@ -4,6 +4,9 @@ set -euo pipefail
 ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
+VERSION="${VERSION:-dev}"
+ARTIFACT="${ARTIFACT:-ServerMonitor-${VERSION}-x86_64.AppImage}"
+
 echo "==> Installing build dependencies"
 PY=python3
 if [ -x "$ROOT/.venv/bin/python" ]; then
@@ -12,7 +15,7 @@ fi
 "$PY" -m pip install "setuptools<81" pyinstaller >/dev/null 2>&1 || true
 "$PY" -m pip install -r requirements.txt >/dev/null 2>&1 || true
 
-echo "==> Building with PyInstaller"
+echo "==> Building with PyInstaller ($VERSION)"
 "$PY" -m PyInstaller --noconfirm --clean \
   --name server-monitor \
   --paths . \
@@ -31,23 +34,22 @@ mkdir -p "$APPDIR/usr/bin" "$APPDIR/usr/share/applications" \
          "$APPDIR/usr/share/icons/hicolor/256x256/apps"
 cp -r dist/server-monitor/* "$APPDIR/usr/bin/"
 cp packaging/appimage/AppRun "$APPDIR/AppRun"
-cp packaging/appimage/server-monitor.desktop "$APPDIR/usr/share/applications/"
 cp packaging/appimage/server-monitor.desktop "$APPDIR/server-monitor.desktop"
+cp packaging/appimage/server-monitor.desktop "$APPDIR/usr/share/applications/"
 cp packaging/appimage/server-monitor.png "$APPDIR/server-monitor.png"
 cp packaging/appimage/server-monitor.png \
    "$APPDIR/usr/share/icons/hicolor/256x256/apps/server-monitor.png"
 chmod +x "$APPDIR/AppRun"
 
 echo "==> Downloading appimagetool"
-TOOL="$ROOT/appimagetool-x86_64.AppImage"
+TOOL="${APPIMAGETOOL:-$ROOT/appimagetool-x86_64.AppImage}"
 if [ ! -f "$TOOL" ]; then
   curl -L -o "$TOOL" \
     https://github.com/AppImage/AppImageKit/releases/download/continuous/appimagetool-x86_64.AppImage
   chmod +x "$TOOL"
 fi
 
-echo "==> Building AppImage"
-export DESKTOP_FILE=server-monitor.desktop
-"$TOOL" "$APPDIR" "$ROOT/ServerMonitor-x86_64.AppImage"
-sha256sum "$ROOT/ServerMonitor-x86_64.AppImage" > "$ROOT/checksums.txt"
-echo "Done: $ROOT/ServerMonitor-x86_64.AppImage"
+echo "==> Building AppImage: $ARTIFACT"
+"$TOOL" --appimage-extract-and-run "$APPDIR" "$ROOT/$ARTIFACT"
+sha256sum "$ROOT/$ARTIFACT" > "$ROOT/checksums.txt"
+echo "Done: $ROOT/$ARTIFACT"

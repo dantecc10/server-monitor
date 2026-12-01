@@ -1,21 +1,51 @@
-name: Release AppImage
+name: Continuous Build
 
 on:
   push:
+    branches: [main]
     tags:
-      - "v*"
+      - 'v*'
+  schedule:
+    - cron: '0 3 * * *'
   workflow_dispatch:
 
+permissions:
+  contents: write
+
 jobs:
-  build-linux:
+  compute-version:
     runs-on: ubuntu-latest
+    outputs:
+      version: ${{ steps.ver.outputs.version }}
+      release: ${{ steps.ver.outputs.release }}
+    steps:
+      - id: ver
+        shell: bash
+        run: |
+          if [ "$GITHUB_REF_TYPE" = "tag" ]; then
+            VERSION="${GITHUB_REF_NAME#v}"
+            RELEASE=true
+          elif [ "$GITHUB_EVENT_NAME" = "schedule" ]; then
+            VERSION="nightly-$(date +%Y%m%d)"
+            RELEASE=false
+          else
+            VERSION="dev-${GITHUB_SHA::7}"
+            RELEASE=false
+          fi
+          echo "version=$VERSION" >> "$GITHUB_OUTPUT"
+          echo "release=$RELEASE" >> "$GITHUB_OUTPUT"
+          echo "Building version: $VERSION (release=$RELEASE)"
+
+  build-linux:
+    needs: compute-version
+    runs-on: ubuntu-22.04
     steps:
       - uses: actions/checkout@v4
 
       - name: Set up Python
         uses: actions/setup-python@v5
         with:
-          python-version: "3.12"
+          python-version: '3.12'
           cache: pip
 
       - name: Install system dependencies
@@ -34,21 +64,83 @@ jobs:
         run: python -m compileall -q server_monitor
 
       - name: Build AppImage
+        env:
+          VERSION: ${{ needs.compute-version.outputs.version }}
         run: bash packaging/appimage/build.sh
 
-      - name: Upload artifacts
+      - name: Verify AppImage
+        env:
+          VERSION: ${{ needs.compute-version.outputs.version }}
+        run: |
+          ls -la ServerMonitor-${VERSION}-x86_64.AppImage
+          test -s ServerMonitor-${VERSION}-x86_64.AppImage
+
+      - name: Upload artifact
         uses: actions/upload-artifact@v4
         with:
-          name: ServerMonitor-AppImage
+          name: server-monitor-linux
           path: |
-            ServerMonitor-x86_64.AppImage
+            ServerMonitor-${{ needs.compute-version.outputs.version }}-x86_64.AppImage
             checksums.txt
+          retention-days: 30
 
-      - name: Create GitHub Release
-        if: startsWith(github.ref, 'refs/tags/')
+  build-windows:
+    needs: compute-version
+    runs-on: windows-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Set up Python
+        uses: actions/setup-python@v5
+        with:
+          python-version: '3.12'
+
+      - name: Install dependencies
+        run: |
+          python -m pip install --upgrade pip
+          pip install -r requirements.txt
+          pip install pyinstaller
+
+      - name: Build executable
+        run: pyinstaller packaging/windows/server-monitor-windows.spec --clean
+
+      - name: Verify executable
+        run: |
+          Get-ChildItem dist/
+          if (Test-Path dist\server-monitor.exe) { Write-Host "Executable built successfully" } else { exit 1 }
+
+      - name: Rename with version
+        env:
+          VERSION: ${{ needs.compute-version.outputs.version }}
+        run: |
+          Rename-Item dist\server-monitor.exe "ServerMonitor-${env:VERSION}-windows-x64.exe"
+          Get-ChildItem dist/
+
+      - name: Upload artifact
+        uses: actions/upload-artifact@v4
+        with:
+          name: server-monitor-windows
+          path: dist/ServerMonitor-${{ needs.compute-version.outputs.version }}-windows-x64.exe
+          retention-days: 30
+
+  release:
+    needs: [compute-version, build-linux, build-windows]
+    if: needs.compute-version.outputs.release == 'true'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: artifacts
+          merge-multiple: true
+
+      - name: List artifacts
+        run: ls -laR artifacts/
+
+      - name: Create release
         uses: softprops/action-gh-release@v2
         with:
-          files: |
-            ServerMonitor-x86_64.AppImage
-            checksums.txt
+          files: artifacts/*
           generate_release_notes: true
+          draft: false
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
