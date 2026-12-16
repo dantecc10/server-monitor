@@ -2249,9 +2249,12 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                     out = str(e)
                 return out
             conn = SSHConnection(s)
-            return await tail_logs(s, conn, self.log_source.get_text(),
-                                   int(self.log_lines.get_text() or 100), self.log_unit.get_text(),
-                                   self.log_filter.get_text())
+            try:
+                return await tail_logs(s, conn, self.log_source.get_text(),
+                                       int(self.log_lines.get_text() or 100), self.log_unit.get_text(),
+                                       self.log_filter.get_text())
+            finally:
+                conn.close()
         def cb(res):
             if isinstance(res, Exception):
                 return

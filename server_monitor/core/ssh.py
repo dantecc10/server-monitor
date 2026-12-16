@@ -22,10 +22,13 @@ class SSHConnection:
     def connect(self) -> None:
         if self.client is not None:
             try:
-                self.client.get_transport().is_active()
-                return
+                transport = self.client.get_transport()
+                if transport is not None and transport.is_active():
+                    return
             except Exception:
-                self.close()
+                pass
+            # Stale/broken client: drop it so a fresh connection is made.
+            self.close()
         c = paramiko.SSHClient()
         try:
             from ..config import load_json_config
@@ -62,6 +65,13 @@ class SSHConnection:
             kwargs["allow_agent"] = False
             kwargs["look_for_keys"] = False
         c.connect(**kwargs)
+        try:
+            transport = c.get_transport()
+            if transport is not None:
+                # Keep idle pooled connections alive through NAT/firewalls.
+                transport.set_keepalive(30)
+        except Exception:
+            pass
         self.client = c
         self.last_used = time.time()
 
@@ -77,13 +87,29 @@ class SSHConnection:
         self.connect()
         assert self.client is not None
         t = timeout or self.timeout
-        stdin, stdout, stderr = self.client.exec_command(command, timeout=t)
-        # read with timeout handling
-        out = stdout.read().decode("utf-8", "replace")
-        err = stderr.read().decode("utf-8", "replace")
-        rc = stdout.channel.recv_exit_status()
-        self.last_used = time.time()
-        return rc, out, err
+        channel = None
+        try:
+            stdin, stdout, stderr = self.client.exec_command(command, timeout=t)
+            channel = stdout.channel
+            # exec_command's timeout only covers opening the channel; bound the
+            # reads too so a stalled remote command can't hang the poller.
+            channel.settimeout(t)
+            out = stdout.read().decode("utf-8", "replace")
+            err = stderr.read().decode("utf-8", "replace")
+            rc = channel.recv_exit_status() if channel.exit_status_ready() else -1
+            self.last_used = time.time()
+            return rc, out, err
+        except Exception:
+            # A timed-out or broken command invalidates this connection; the
+            # next call will establish a fresh one.
+            self.close()
+            raise
+        finally:
+            if channel is not None:
+                try:
+                    channel.close()
+                except Exception:
+                    pass
 
     def is_alive(self) -> bool:
         if self.client is None:

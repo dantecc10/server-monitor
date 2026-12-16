@@ -62,18 +62,20 @@ class Scheduler:
         self.ssh.remove(server_id)
 
     async def _run_server(self, server: Server) -> None:
-        try:
-            while self._running:
+        while self._running:
+            try:
                 # metrics
                 if server.metrics_enabled:
                     await self._collect_metrics(server)
                 # ports
                 await self._check_ports(server)
-                await asyncio.sleep(min(server.interval_s, server.port_interval_s))
-        except asyncio.CancelledError:
-            pass
-        except Exception as e:
-            log.exception("server loop error %s: %s", server.id, e)
+            except asyncio.CancelledError:
+                return
+            except Exception as e:
+                # Don't let a single failure kill polling for this server.
+                log.warning("server loop error %s: %s", server.id, e)
+                self.ssh.remove(server.id)
+            await asyncio.sleep(min(server.interval_s, server.port_interval_s))
 
     async def _collect_metrics(self, server: Server) -> None:
         log.debug("collecting metrics for %s (%s)", server.id, server.host)
