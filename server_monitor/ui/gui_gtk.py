@@ -844,7 +844,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
             pass
         term.set_scrollback_lines(10000)
         term.spawn_sync(Vte.PtyFlags.DEFAULT, None, argv, envv,
-                        GLib.SpawnFlags.DO_NOT_REAP_CHILD, None, None)
+                        GLib.SpawnFlags.DEFAULT, None, None)
         overlay = Gtk.Overlay()
         overlay.add(term)
         layer = Gtk.DrawingArea()

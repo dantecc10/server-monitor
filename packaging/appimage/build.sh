@@ -22,6 +22,7 @@ echo "==> Building with PyInstaller ($VERSION)"
   --name server-monitor \
   --paths . \
   --hidden-import gi \
+  --hidden-import cairo \
   --hidden-import matplotlib.backends.backend_gtk3agg \
   --hidden-import jaraco \
   --hidden-import jaraco.context \
