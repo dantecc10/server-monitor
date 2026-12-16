@@ -106,6 +106,13 @@ button {{ background: {sidebar}; color: {text}; border-radius: 8px; padding: 6px
 button:hover {{ background: {accent}; color: #ffffff; }}
 .headerbar {{ background: {sidebar}; }}
 treeview {{ background: {sidebar}; color: {text}; }}
+listbox, listbox row, listbox row label {{ color: {text}; }}
+listbox row:selected, listbox row:selected label {{ color: #ffffff; }}
+.sidebar label {{ color: {text}; }}
+.sidebar label.status-online {{ color: #22c55e; }}
+.sidebar label.status-degraded {{ color: #f59e0b; }}
+.sidebar label.status-offline {{ color: #ef4444; }}
+.sidebar label.status-unknown {{ color: #6b7280; }}
 .bar-green progress {{ background: #22c55e; }}
 .bar-yellow progress {{ background: #f59e0b; }}
 .bar-red progress {{ background: #ef4444; }}
