@@ -28,6 +28,7 @@ echo "==> Building with PyInstaller ($VERSION)"
   --hidden-import jaraco.context \
   --hidden-import jaraco.functools \
   --hidden-import jaraco.classes \
+  --add-data "server_monitor/ui/web/static:server_monitor/ui/web/static" \
   packaging/entrypoint.py
 
 echo "==> Preparing AppDir"

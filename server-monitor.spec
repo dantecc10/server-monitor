@@ -5,7 +5,7 @@ a = Analysis(
     ['packaging/entrypoint.py'],
     pathex=['.'],
     binaries=[],
-    datas=[],
+    datas=[('server_monitor/ui/web/static', 'server_monitor/ui/web/static')],
     hiddenimports=['gi', 'cairo', 'matplotlib.backends.backend_gtk3agg', 'jaraco', 'jaraco.context', 'jaraco.functools', 'jaraco.classes'],
     hookspath=[],
     hooksconfig={},

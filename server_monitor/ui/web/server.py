@@ -17,6 +17,14 @@ from ...core.models import Server, PortGroup, Port, AuthType, MaintenanceWindow,
 from ...core.auth import hash_password, verify_password, can
 
 
+def _public_server(s: Server) -> dict:
+    """Serialize a server without leaking its stored SSH password."""
+    data = s.to_dict()
+    data["password"] = ""
+    data["has_password"] = bool(s.password)
+    return data
+
+
 def create_app(db, state, ssh, sched):
     app = FastAPI(title="Server Monitor")
     import time
@@ -44,7 +52,18 @@ def create_app(db, state, ssh, sched):
                 return u
         return None
     static_dir = Path(__file__).parent / "static"
-    static_dir.mkdir(parents=True, exist_ok=True)
+    try:
+        static_dir.mkdir(parents=True, exist_ok=True)
+    except OSError:
+        # Frozen bundles (AppImage) are read-only; fall back to the data dir.
+        from ...config import DATA_DIR
+        static_dir = DATA_DIR / "web_static"
+        static_dir.mkdir(parents=True, exist_ok=True)
+        index_file = static_dir / "index.html"
+        if not index_file.exists():
+            index_file.write_text(
+                "<h1>Server Monitor</h1><p>Web UI assets not bundled; the API is available.</p>"
+            )
     if static_dir.exists():
         app.mount("/static", StaticFiles(directory=str(static_dir)), name="static")
 
@@ -352,7 +371,7 @@ def create_app(db, state, ssh, sched):
     @app.get("/api/servers")
     async def list_servers():
         servers = await db.list_servers()
-        return [s.to_dict() for s in servers]
+        return [_public_server(s) for s in servers]
 
     @app.get("/metrics", response_class=PlainTextResponse)
     async def metrics():
@@ -384,7 +403,7 @@ def create_app(db, state, ssh, sched):
         await db.upsert_ports(ports_to_add)
         sched.start_server(s)
         sched.invalidate_ports(s.id)
-        return s.to_dict()
+        return _public_server(s)
 
     @app.delete("/api/servers/{server_id}")
     async def delete_server(server_id: str):
@@ -531,7 +550,7 @@ def create_app(db, state, ssh, sched):
         await db.upsert_ports(new_ports)
         sched.start_server(s)
         sched.invalidate_ports(s.id)
-        return s.to_dict()
+        return _public_server(s)
 
     @app.post("/api/alerts/{alert_id}/ack")
     async def ack_alert(alert_id: str):
@@ -620,7 +639,7 @@ def create_app(db, state, ssh, sched):
         try:
             while True:
                 servers = await db.list_servers()
-                payload = {"servers": [s.to_dict() for s in servers], "online": getattr(state, "online", True)}
+                payload = {"servers": [_public_server(s) for s in servers], "online": getattr(state, "online", True)}
                 # include metrics for selected? send all latest
                 metrics = {}
                 for s in servers:

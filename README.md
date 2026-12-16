@@ -28,11 +28,21 @@ This project is licensed under the **GNU General Public License v3.0** (GPL-3.0)
 
 ## Install
 
+On Debian/Ubuntu the GTK stack needs system headers and typelibs:
+
 ```bash
-python3 -m venv .venv
+sudo apt-get install -y python3-venv python3-dev libgtk-3-0 gir1.2-gtk-3.0 \
+  gir1.2-vte-2.91 libgirepository1.0-dev libcairo2-dev pkg-config
+python3 -m venv --system-site-packages .venv
 source .venv/bin/activate
 pip install -r requirements.txt
 ```
+
+`--system-site-packages` lets the venv reuse the distribution's PyGObject and
+pycairo, which are hard to build from source. SSH passwords are encrypted at
+rest with a key stored in `~/.config/server-monitor/secret.key` (`0600`); set
+`SERVER_MONITOR_KEY` to override it. Keep that key file private: losing it
+makes stored passwords unrecoverable.
 
 ## Run
 

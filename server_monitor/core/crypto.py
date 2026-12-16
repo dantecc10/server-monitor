@@ -39,4 +39,25 @@ def decrypt(token: str, passphrase: str) -> str:
 
 
 def get_passphrase() -> str:
-    return os.environ.get("SERVER_MONITOR_KEY", "")
+    """Passphrase for local secret encryption.
+
+    SERVER_MONITOR_KEY takes precedence; otherwise a per-user key is created
+    in the config directory with owner-only permissions.
+    """
+    env_key = os.environ.get("SERVER_MONITOR_KEY", "")
+    if env_key:
+        return env_key
+    try:
+        from ..config import CONFIG_DIR, ensure_dirs
+        import secrets
+        ensure_dirs()
+        key_file = CONFIG_DIR / "secret.key"
+        if not key_file.exists():
+            key_file.write_text(secrets.token_hex(32))
+            try:
+                key_file.chmod(0o600)
+            except Exception:
+                pass
+        return key_file.read_text().strip()
+    except Exception:
+        return ""

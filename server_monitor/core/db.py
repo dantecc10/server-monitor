@@ -9,6 +9,22 @@ from typing import Any, Optional
 import aiosqlite
 
 from .models import Server, PortGroup, Port, MetricSample, PortCheck, Alert, AuthType, MaintenanceWindow, ServerTemplate, Snippet, Credential, Tunnel, User, Workspace
+from . import crypto
+
+_ENC_PREFIX = "enc:"
+
+
+def _encode_secret(value: str) -> str:
+    if not value or value.startswith(_ENC_PREFIX):
+        return value
+    return _ENC_PREFIX + crypto.encrypt(value, crypto.get_passphrase())
+
+
+def _decode_secret(value: str) -> str:
+    if not value or not value.startswith(_ENC_PREFIX):
+        return value
+    return crypto.decrypt(value[len(_ENC_PREFIX):], crypto.get_passphrase())
+
 
 SCHEMA = """
 CREATE TABLE IF NOT EXISTS servers (
@@ -295,7 +311,25 @@ class Database:
                 await self._conn.execute(ddl)
             except Exception:
                 pass
+        # Migrate legacy plaintext SSH passwords to encrypted storage.
+        try:
+            cur = await self._conn.execute(
+                "SELECT id, password FROM servers WHERE password != '' AND password NOT LIKE ?",
+                (_ENC_PREFIX + "%",),
+            )
+            for row in await cur.fetchall():
+                await self._conn.execute(
+                    "UPDATE servers SET password=? WHERE id=?",
+                    (_encode_secret(row["password"]), row["id"]),
+                )
+        except Exception:
+            pass
         await self._conn.commit()
+        try:
+            from pathlib import Path
+            Path(self.path).chmod(0o600)
+        except Exception:
+            pass
 
     async def close(self) -> None:
         if self._conn:
@@ -318,7 +352,7 @@ class Database:
             auth_type=excluded.auth_type,key_path=excluded.key_path,password=excluded.password,grp=excluded.grp,
             client=excluded.client,jump_host=excluded.jump_host,tags=excluded.tags,metrics_enabled=excluded.metrics_enabled,interval_s=excluded.interval_s,
             port_interval_s=excluded.port_interval_s,last_seen=excluded.last_seen,status=excluded.status,inventory=excluded.inventory""",
-            (s.id, s.name, s.host, s.ssh_port, s.username, s.auth_type.value, s.key_path, s.password,
+            (s.id, s.name, s.host, s.ssh_port, s.username, s.auth_type.value, s.key_path, _encode_secret(s.password),
              s.group, s.client, s.jump_host, json.dumps(s.tags), int(s.metrics_enabled), s.interval_s, s.port_interval_s,
              s.created_at, s.last_seen, s.status, s.inventory),
         )
@@ -336,7 +370,7 @@ class Database:
             out.append(Server(
                 id=r["id"], name=r["name"], host=r["host"], ssh_port=r["ssh_port"],
                 username=r["username"], auth_type=AuthType(r["auth_type"]) if r["auth_type"] else AuthType.KEY, key_path=r["key_path"],
-                password=r["password"], group=r["grp"], client=(r["client"] if "client" in r.keys() else ""), jump_host=(r["jump_host"] if "jump_host" in r.keys() else ""), tags=json.loads(r["tags"] or "[]"),
+                password=_decode_secret(r["password"]), group=r["grp"], client=(r["client"] if "client" in r.keys() else ""), jump_host=(r["jump_host"] if "jump_host" in r.keys() else ""), tags=json.loads(r["tags"] or "[]"),
                 metrics_enabled=bool(r["metrics_enabled"]), interval_s=r["interval_s"],
                 port_interval_s=r["port_interval_s"], created_at=r["created_at"],
                 last_seen=r["last_seen"], status=r["status"],
@@ -352,7 +386,7 @@ class Database:
         return Server(
             id=r["id"], name=r["name"], host=r["host"], ssh_port=r["ssh_port"],
             username=r["username"], auth_type=AuthType(r["auth_type"]) if r["auth_type"] else AuthType.KEY, key_path=r["key_path"],
-            password=r["password"], group=r["grp"], client=(r["client"] if "client" in r.keys() else ""), jump_host=(r["jump_host"] if "jump_host" in r.keys() else ""), tags=json.loads(r["tags"] or "[]"),
+            password=_decode_secret(r["password"]), group=r["grp"], client=(r["client"] if "client" in r.keys() else ""), jump_host=(r["jump_host"] if "jump_host" in r.keys() else ""), tags=json.loads(r["tags"] or "[]"),
             metrics_enabled=bool(r["metrics_enabled"]), interval_s=r["interval_s"],
             port_interval_s=r["port_interval_s"], created_at=r["created_at"],
             last_seen=r["last_seen"], status=r["status"],

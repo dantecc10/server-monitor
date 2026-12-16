@@ -1054,6 +1054,8 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                 hb.pack_start(dot, False, False, 0)
                 lbl = Gtk.Label(label=f"{s.name} ({s.host})")
                 lbl.set_halign(Gtk.Align.START)
+                lbl.set_ellipsize(Pango.EllipsizeMode.END)
+                lbl.set_tooltip_text(f"{s.name}\n{s.username}@{s.host}:{s.ssh_port}\nEstado: {s.status}")
                 hb.pack_start(lbl, True, True, 0)
                 row.add(hb)
                 row._server_id = s.id
@@ -1109,7 +1111,7 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
                                f"{m.disk_used_b / 1073741824:.1f} / {m.disk_total_b / 1073741824:.1f} GB")
                 self._set_card(self.card_load, f"{m.load1:.2f}", min(m.load1 / 8.0, 1.0),
                                f"5m {m.load5:.2f} · 15m {m.load15:.2f}")
-            self.dash_title.set_text(f"Dashboard — {sid}")
+            self.dash_title.set_text(f"Dashboard — {server.name if server else sid}")
             try:
                 import json
                 inv = json.loads(server.inventory) if server and server.inventory else {}
@@ -1131,6 +1133,8 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
 
             self.ports_store.clear()
             for p in ports:
+                if not p.enabled:
+                    continue
                 c = checks.get(p.id)
                 status = c.status.value if c else "unknown"
                 lat = f"{c.latency_ms:.0f}" if c else "-"
