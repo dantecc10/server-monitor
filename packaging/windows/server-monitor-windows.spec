@@ -4,7 +4,7 @@ a = Analysis(
     ['entrypoint.py'],
     pathex=['.'],
     binaries=[],
-    datas=[('server_monitor/ui/web/static', 'server_monitor/ui/web/static')],
+    datas=[('../../server_monitor/ui/web/static', 'server_monitor/ui/web/static')],
     hiddenimports=[
         'uvicorn', 'fastapi', 'starlette', 'aiosqlite', 'httpx', 'requests',
         'paramiko', 'cryptography', 'keyring', 'yaml', 'psutil',
