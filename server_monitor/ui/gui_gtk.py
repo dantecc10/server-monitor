@@ -415,6 +415,8 @@ class ServerMonitorWindow(Gtk.ApplicationWindow):
         gtree = Gtk.TreeView(model=self.groups_store)
         for i, title in enumerate(["ID", "Group", "Color"]):
             col = Gtk.TreeViewColumn(title, Gtk.CellRendererText(), text=i)
+            if i == 0:
+                col.set_visible(False)
             gtree.append_column(col)
         sc = Gtk.ScrolledWindow(); sc.add(gtree)
         box.pack_start(sc, True, True, 0)
