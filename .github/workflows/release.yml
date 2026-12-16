@@ -52,7 +52,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y libgtk-3-0 gir1.2-gtk-3.0 gir1.2-vte-2.91 libgirepository1.0-dev \
-            libcairo2-dev pkg-config patchelf desktop-file-utils libfuse2
+            libcairo2-dev pkg-config patchelf desktop-file-utils libfuse2 xvfb
 
       - name: Install Python dependencies
         run: |
@@ -64,7 +64,7 @@ jobs:
         run: python -m compileall -q server_monitor
 
       - name: Run tests
-        run: python -m pytest tests/ -q
+        run: xvfb-run -a python -m pytest tests/ -q
 
       - name: Build AppImage
         env:
