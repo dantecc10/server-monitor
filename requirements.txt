@@ -1,7 +1,7 @@
 psutil>=5.9
 paramiko>=2.12
 rich>=13.0
-PyGObject>=3.42
+PyGObject>=3.42,<3.50
 pycairo>=1.25
 requests>=2.31
 PyYAML>=6.0

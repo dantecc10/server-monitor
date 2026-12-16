@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 
 a = Analysis(
-    ['packaging/windows/entrypoint.py'],
+    ['entrypoint.py'],
     pathex=['.'],
     binaries=[],
     datas=[('server_monitor/ui/web/static', 'server_monitor/ui/web/static')],

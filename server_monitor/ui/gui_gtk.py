@@ -12,6 +12,13 @@ gi.require_version("Gtk", "3.0")
 from gi.repository import Gtk, GLib, Gdk, Pango
 
 try:
+    # Registers the cairo.Context converter used by terminal overlay drawing.
+    import cairo  # noqa: F401
+    gi.require_foreign("cairo")
+except Exception:
+    pass
+
+try:
     import matplotlib
     matplotlib.use("GTK3Agg")
     from matplotlib.figure import Figure

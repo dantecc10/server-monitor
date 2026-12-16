@@ -10,8 +10,16 @@ from .models import Alert, MetricSample, PortCheck, Port, Severity
 from ..config import (
     DEFAULT_CPU_WARN, DEFAULT_CPU_CRIT, DEFAULT_MEM_WARN, DEFAULT_MEM_CRIT,
     DEFAULT_DISK_WARN, DEFAULT_DISK_CRIT, DEFAULT_LATENCY_WARN_MS, DEFAULT_LATENCY_CRIT_MS,
-    SOUND_WARN, SOUND_CRIT,
+    SOUND_WARN, SOUND_CRIT, load_json_config,
 )
+
+
+def _threshold(key: str, default: float) -> float:
+    """Thresholds are configurable from Settings; fall back to defaults."""
+    try:
+        return float(load_json_config().get(key, default))
+    except (TypeError, ValueError):
+        return default
 
 
 class AlertManager:
@@ -66,13 +74,13 @@ class AlertManager:
             return out
 
         # CPU
-        if m.cpu_percent >= DEFAULT_CPU_CRIT:
+        if m.cpu_percent >= _threshold("cpu_crit", DEFAULT_CPU_CRIT):
             key = f"{server_id}:cpu_crit"
             if self._cooldown_ok(key):
                 a = Alert(server_id=server_id, severity=Severity.CRIT, kind="cpu",
                           message=f"CPU critical: {m.cpu_percent:.1f}%")
                 await self.db.add_alert(a); out.append(a); self._notify(a)
-        elif m.cpu_percent >= DEFAULT_CPU_WARN:
+        elif m.cpu_percent >= _threshold("cpu_warn", DEFAULT_CPU_WARN):
             key = f"{server_id}:cpu_warn"
             if self._cooldown_ok(key):
                 a = Alert(server_id=server_id, severity=Severity.WARN, kind="cpu",
@@ -80,13 +88,13 @@ class AlertManager:
                 await self.db.add_alert(a); out.append(a); self._notify(a)
 
         # MEM
-        if m.mem_percent >= DEFAULT_MEM_CRIT:
+        if m.mem_percent >= _threshold("mem_crit", DEFAULT_MEM_CRIT):
             key = f"{server_id}:mem_crit"
             if self._cooldown_ok(key):
                 a = Alert(server_id=server_id, severity=Severity.CRIT, kind="memory",
                           message=f"Memory critical: {m.mem_percent:.1f}%")
                 await self.db.add_alert(a); out.append(a); self._notify(a)
-        elif m.mem_percent >= DEFAULT_MEM_WARN:
+        elif m.mem_percent >= _threshold("mem_warn", DEFAULT_MEM_WARN):
             key = f"{server_id}:mem_warn"
             if self._cooldown_ok(key):
                 a = Alert(server_id=server_id, severity=Severity.WARN, kind="memory",
@@ -184,13 +192,13 @@ class AlertManager:
             pass
 
         # DISK
-        if m.disk_percent >= DEFAULT_DISK_CRIT:
+        if m.disk_percent >= _threshold("disk_crit", DEFAULT_DISK_CRIT):
             key = f"{server_id}:disk_crit"
             if self._cooldown_ok(key):
                 a = Alert(server_id=server_id, severity=Severity.CRIT, kind="disk",
                           message=f"Disk critical: {m.disk_percent:.1f}%")
                 await self.db.add_alert(a); out.append(a); self._notify(a)
-        elif m.disk_percent >= DEFAULT_DISK_WARN:
+        elif m.disk_percent >= _threshold("disk_warn", DEFAULT_DISK_WARN):
             key = f"{server_id}:disk_warn"
             if self._cooldown_ok(key):
                 a = Alert(server_id=server_id, severity=Severity.WARN, kind="disk",
@@ -211,13 +219,13 @@ class AlertManager:
                 a = Alert(server_id=server_id, port_id=port.id, severity=Severity.CRIT, kind="port",
                           message=f"Port {port.name} ({port.number}) is {check.status.value}: {check.message}")
                 await self.db.add_alert(a); out.append(a); self._notify(a)
-        elif check.latency_ms >= DEFAULT_LATENCY_CRIT_MS:
+        elif check.latency_ms >= _threshold("latency_crit_ms", DEFAULT_LATENCY_CRIT_MS):
             key = f"{server_id}:port:{port.id}:lat_crit"
             if self._cooldown_ok(key):
                 a = Alert(server_id=server_id, port_id=port.id, severity=Severity.CRIT, kind="latency",
                           message=f"Port {port.name} latency critical: {check.latency_ms:.0f}ms")
                 await self.db.add_alert(a); out.append(a); self._notify(a)
-        elif check.latency_ms >= DEFAULT_LATENCY_WARN_MS:
+        elif check.latency_ms >= _threshold("latency_warn_ms", DEFAULT_LATENCY_WARN_MS):
             key = f"{server_id}:port:{port.id}:lat_warn"
             if self._cooldown_ok(key):
                 a = Alert(server_id=server_id, port_id=port.id, severity=Severity.WARN, kind="latency",

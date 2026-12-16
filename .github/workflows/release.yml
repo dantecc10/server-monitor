@@ -63,6 +63,9 @@ jobs:
       - name: Compile check
         run: python -m compileall -q server_monitor
 
+      - name: Run tests
+        run: python -m pytest tests/ -q
+
       - name: Build AppImage
         env:
           VERSION: ${{ needs.compute-version.outputs.version }}
@@ -96,9 +99,14 @@ jobs:
           python-version: '3.12'
 
       - name: Install dependencies
+        shell: pwsh
         run: |
           python -m pip install --upgrade pip
-          pip install -r requirements.txt
+          # The Windows build excludes GTK; avoid building PyGObject/pycairo.
+          Get-Content requirements.txt |
+            Where-Object { $_ -notmatch '^(PyGObject|pycairo)' } |
+            Set-Content requirements-windows.txt
+          pip install -r requirements-windows.txt
           pip install pyinstaller
 
       - name: Build executable
