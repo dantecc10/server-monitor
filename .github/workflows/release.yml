@@ -65,7 +65,7 @@ jobs:
 
       - name: Run tests
         # GUI audit/terminal tests need an interactive display; run them locally.
-        run: python -m pytest tests/ -q --ignore=tests/test_ui_audit.py --ignore=tests/test_terminal.py
+        run: timeout 180 python -m pytest tests/ -vv --ignore=tests/test_ui_audit.py --ignore=tests/test_terminal.py
 
       - name: Build AppImage
         env:
