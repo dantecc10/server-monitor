@@ -5,6 +5,8 @@ ROOT="$(cd "$(dirname "${BASH_SOURCE[0]}")/../.." && pwd)"
 cd "$ROOT"
 
 VERSION="${VERSION:-dev}"
+ARCH="${ARCH:-x86_64}"
+export ARCH
 ARTIFACT="${ARTIFACT:-ServerMonitor-${VERSION}-x86_64.AppImage}"
 
 echo "==> Installing build dependencies"
