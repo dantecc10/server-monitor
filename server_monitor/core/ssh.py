@@ -51,8 +51,16 @@ class SSHConnection:
         if self.server.auth_type.value == "key":
             if self.server.key_path:
                 kwargs["key_filename"] = self.server.key_path
+                # Explicit key: don't ask the SSH agent. Some agents (e.g.
+                # gcr-ssh-agent) spawn a blocking `ssh-add` per query when a
+                # key needs a passphrase, leaving runaway CPU-bound processes.
+                kwargs["allow_agent"] = False
+                kwargs["look_for_keys"] = False
         else:
             kwargs["password"] = self.server.password
+            # Password auth doesn't need public-key probing either.
+            kwargs["allow_agent"] = False
+            kwargs["look_for_keys"] = False
         c.connect(**kwargs)
         self.client = c
         self.last_used = time.time()
