@@ -8,7 +8,7 @@ from server_monitor.core.sync import export_workspace, import_workspace
 
 
 @pytest.mark.asyncio
-async def test_encrypted_workspace_roundtrip(tmp_path):
+async def test_encrypted_workspace_roundtrip(tmp_path, monkeypatch):
     db = Database(str(tmp_path / "sync.db"))
     await db.connect()
     w = Workspace(name="Team", owner_id="u1")
@@ -35,6 +35,12 @@ async def test_encrypted_workspace_roundtrip(tmp_path):
     # secrets export/import round-trip
     from server_monitor.core.models import Credential, Tunnel
     import keyring
+    # Headless CI has no OS keyring backend; use an in-memory one.
+    secrets = {}
+    monkeypatch.setattr(keyring, "set_password",
+                        lambda service, user, pwd: secrets.__setitem__((service, user), pwd))
+    monkeypatch.setattr(keyring, "get_password",
+                        lambda service, user: secrets.get((service, user)))
     c = Credential(name="prod", username="root", host="10.0.0.5")
     await db.add_credential(c)
     keyring.set_password("server-monitor", c.id, "supersecret")
